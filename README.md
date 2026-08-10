@@ -100,6 +100,23 @@ python3 claude_workspace.py /vecchio/percorso /nuovo/percorso --esegui
 
 Per spegnerlo, nel piano: `sessioni_claude = false` fra i predefiniti.
 
+### Due registri, non uno
+
+Claude Code tiene la cronologia in due posti. Il CLI usa
+`~/.claude/projects/<percorso-slugificato>/`. L'app desktop tiene un JSON per
+sessione sotto `~/Library/Application Support/Claude/claude-code-sessions/`,
+con dentro `cwd` e `originCwd`. Sistemare solo il primo non cambia la lista che
+vedi nell'app: quelle sessioni restano a puntare al vuoto.
+
+```bash
+python3 ccd_paths.py --elenca                       # chi punta a una cartella sparita
+python3 ccd_paths.py /vecchio /nuovo --esegui --attendi
+```
+
+`--attendi` aspetta che l'app sia chiusa prima di scrivere. Serve davvero:
+mentre gira, l'app riscrive i suoi file dalla memoria e si riprende le tue
+correzioni.
+
 ## Invarianti
 
 Questi non si toccano. I collaudi esistono per difenderli.
