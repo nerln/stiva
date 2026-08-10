@@ -33,11 +33,19 @@ WORKTREES = APP / "git-worktrees.json"
 
 
 def app_in_esecuzione() -> bool:
-    r = subprocess.run(
-        ["pgrep", "-f", "Claude.app/Contents/MacOS/Claude"],
-        capture_output=True, text=True,
-    )
-    return bool(r.stdout.strip())
+    """Vero se l'app desktop Claude e' aperta.
+
+    Trappola pagata: `pgrep -f 'Claude.app/Contents/MacOS/Claude'` restituisce
+    zero anche con l'app aperta, e un rilevamento sbagliato qui e' peggio di
+    nessun guardiano, perche' scrive proprio mentre l'app puo' sovrascrivere.
+    Il percorso dell'eseguibile letto da `ps` invece si vede sempre. Escludo di
+    proposito il CLI, che gira da Application Support e ha un nome simile.
+    """
+    r = subprocess.run(["ps", "-Ao", "pid,comm"], capture_output=True, text=True)
+    for riga in r.stdout.splitlines():
+        if "/Applications/Claude.app/Contents/MacOS/Claude" in riga:
+            return True
+    return False
 
 
 def file_sessione() -> list[Path]:
@@ -102,8 +110,63 @@ def applica(vecchio: str, nuovo: str, stampo: str) -> int:
     return toccati
 
 
+MAPPA = Path.home() / ".config/stiva/ccd-percorsi.json"
+
+
+def coppie_salvate() -> list[tuple[str, str]]:
+    """Coppie vecchio->nuovo da riapplicare finche' servono."""
+    if not MAPPA.is_file():
+        return []
+    try:
+        return [(c["vecchio"], c["nuovo"]) for c in json.loads(MAPPA.read_text())]
+    except Exception:
+        return []
+
+
+def ricorda(vecchio: str, nuovo: str) -> None:
+    MAPPA.parent.mkdir(parents=True, exist_ok=True)
+    coppie = [{"vecchio": v, "nuovo": n} for v, n in coppie_salvate()]
+    if not any(c["vecchio"] == vecchio for c in coppie):
+        coppie.append({"vecchio": vecchio, "nuovo": nuovo})
+        MAPPA.write_text(json.dumps(coppie, ensure_ascii=False, indent=2))
+
+
+def passata_se_chiusa() -> int:
+    """Una passata sola: agisce solo se l'app e' chiusa. Per il LaunchAgent.
+
+    Finche' l'app gira riscrive i suoi file dalla memoria, quindi correggere
+    mentre e' aperta non serve a niente. Qui aspettiamo il momento buono.
+    """
+    if app_in_esecuzione():
+        return 0
+    coppie = coppie_salvate()
+    if not coppie:
+        return 0
+    stampo = time.strftime("%Y%m%d-%H%M%S")
+    totale = 0
+    for vecchio, nuovo in coppie:
+        if not Path(nuovo).is_dir():
+            continue
+        totale += applica(vecchio, nuovo, stampo)
+
+    # Il ponte serve solo finche' l'app tiene il vecchio percorso in memoria.
+    # Ad app chiusa la correzione regge davvero, quindi il ponte va tolto:
+    # altrimenti resta un collegamento inerte nella radice del Drive.
+    for vecchio, nuovo in coppie:
+        p = Path(vecchio)
+        if p.is_symlink() and str(Path(p.resolve())) == str(Path(nuovo).resolve()):
+            p.unlink()
+            print(f"[{time.strftime('%F %T')}] ponte temporaneo rimosso: {vecchio}", flush=True)
+
+    if totale:
+        print(f"[{time.strftime('%F %T')}] app chiusa: {totale} file corretti", flush=True)
+    return 0
+
+
 def main() -> int:
     argv = sys.argv[1:]
+    if "--se-chiusa" in argv:
+        return passata_se_chiusa()
     if "--elenca" in argv:
         return elenca()
 
