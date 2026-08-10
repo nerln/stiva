@@ -111,6 +111,39 @@ def applica(vecchio: str, nuovo: str, stampo: str) -> int:
 
 
 MAPPA = Path.home() / ".config/stiva/ccd-percorsi.json"
+PROGETTI_CLI = Path.home() / ".claude/projects"
+
+
+def _slug(percorso: str) -> str:
+    import re
+    return re.sub(r"[^A-Za-z0-9-]", "-", percorso)
+
+
+def _ritira_cronologia_vecchia(vecchio: str, nuovo: str) -> None:
+    """Toglie di mezzo la cartella di cronologia del percorso ormai sparito.
+
+    Va fatto solo dopo aver smontato il ponte, e solo se ogni sessione che
+    contiene esiste gia' sotto il percorso nuovo: altrimenti si perde
+    cronologia. Non cancella: sposta in un deposito accanto.
+    """
+    vecchia = PROGETTI_CLI / _slug(vecchio)
+    nuova = PROGETTI_CLI / _slug(nuovo)
+    if not vecchia.is_dir() or not nuova.is_dir():
+        return
+    manca = [f.name for f in vecchia.glob("*.jsonl") if not (nuova / f.name).exists()]
+    if manca:
+        print(f"[{time.strftime('%F %T')}] NON ritiro {vecchia.name}: "
+              f"{len(manca)} sessioni non sono nella nuova cartella", flush=True)
+        return
+    deposito = Path.home() / ".claude" / "projects-superati-2026-08-10"
+    deposito.mkdir(exist_ok=True)
+    destinazione = deposito / vecchia.name
+    if destinazione.exists():
+        shutil.rmtree(vecchia)
+    else:
+        shutil.move(str(vecchia), str(destinazione))
+    print(f"[{time.strftime('%F %T')}] cronologia del vecchio percorso ritirata "
+          f"(copia completa presente in {nuova.name})", flush=True)
 
 
 def coppie_salvate() -> list[tuple[str, str]]:
@@ -157,6 +190,7 @@ def passata_se_chiusa() -> int:
         if p.is_symlink() and str(Path(p.resolve())) == str(Path(nuovo).resolve()):
             p.unlink()
             print(f"[{time.strftime('%F %T')}] ponte temporaneo rimosso: {vecchio}", flush=True)
+            _ritira_cronologia_vecchia(vecchio, nuovo)
 
     if totale:
         print(f"[{time.strftime('%F %T')}] app chiusa: {totale} file corretti", flush=True)
