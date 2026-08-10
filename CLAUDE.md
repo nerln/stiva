@@ -19,8 +19,9 @@ Se un cambiamento rompe uno di questi, il cambiamento è sbagliato, non il colla
 ## Fatti misurati, non dedotti
 
 - Su APFS, un file solo-cloud di Google Drive for Desktop ha `st_size` reale e
-  `st_blocks == 0`. È così che `e_guscio()` li riconosce. Verificato sul Drive vero
-  ad agosto 2026: 51 file su 60 sopra i 20 MB erano gusci.
+  `st_blocks == 0`. È così che `e_guscio()` li riconosce. Misurato su un mount vero:
+  in una cartella lasciata sincronizzare da sola, la grande maggioranza dei file
+  sopra i 20 MB risulta un guscio.
 - `git status` dentro una cartella Drive si pianta sui gusci fino al timeout. Per
   questo i repository non stanno in Drive.
 - I nativi Google pesano zero in locale e pesano davvero in quota, quindi spostarli
@@ -31,9 +32,9 @@ Se un cambiamento rompe uno di questi, il cambiamento è sbagliato, non il colla
 ## Perché non usa rclone
 
 La ricerca sullo stato dell'arte diceva di appoggiarsi a `rclone` per copia e verifica,
-e come motore avrebbe ragione. Non lo fa per una ragione pratica: su questa macchina
-rclone non è installato e configurarlo su Google Drive richiede un giro OAuth nel
-browser. La copia con `shutil` funziona oggi, sul mount locale, senza chiedere niente.
+e come motore avrebbe ragione. Non lo fa per una ragione pratica: rclone va installato
+e configurato con un giro OAuth nel browser prima di poter toccare Google Drive, mentre
+la copia con `shutil` funziona subito sul mount locale senza chiedere niente.
 Se un giorno serve il remote API (che eliminerebbe il problema dei gusci e permetterebbe
 `--drive-use-trash=false`), il punto di innesto è `copia_verificata()`: cambia lì e il
 resto regge.

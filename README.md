@@ -1,5 +1,7 @@
 # stiva
 
+[Sito](https://nerln.github.io/stiva/) · [manuale per agenti](https://nerln.github.io/stiva/llms.txt)
+
 Toglie peso da una cartella sincronizzata col cloud senza perdere niente, e senza
 che tu debba ricordarti dove hai messo le cose.
 
@@ -33,6 +35,15 @@ Sul punto 4, le cose che nessuno strumento sa e che qui sono cablate:
   di spostarli male.
 - **Cancellare non libera quota** finché il cestino non viene svuotato, e il cestino
   tiene tutto per 30 giorni. Te lo ricorda ogni volta.
+
+## Installazione
+
+```bash
+git clone https://github.com/nerln/stiva.git
+ln -s "$PWD/stiva/stiva.py" ~/.local/bin/stiva
+```
+
+Serve Python 3.11 o superiore. Nessuna dipendenza.
 
 ## Uso
 
