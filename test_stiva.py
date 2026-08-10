@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Collaudo di stiva. Nessuna dipendenza: python3 test_stiva.py
+"""Tests for stiva. No dependencies: python3 test_stiva.py
 
-Gli invarianti che questi collaudi difendono, in ordine di gravita':
-  1. non si cancella niente prima che la verifica sia passata
-  2. la traccia (briciola + manifesto) si scrive PRIMA della rimozione
-  3. rieseguire lo stesso piano non fa danni
-  4. senza token valido non si esegue
+The invariants they defend, worst first:
+  1. nothing is deleted before the verification passes
+  2. the trace (breadcrumb + manifest) is written BEFORE the removal
+  3. running the same plan again does no harm
+  4. without a valid token nothing runs
 """
 import json
 import os
@@ -16,243 +16,244 @@ import tempfile
 import unittest
 from pathlib import Path
 
-QUI = Path(__file__).parent
-STIVA = QUI / "stiva.py"
+HERE = Path(__file__).parent
+STIVA = HERE / "stiva.py"
 
 
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="stiva-test-"))
-        self.sorgente = self.tmp / "drive"
-        self.archivio = self.tmp / "ssd"
-        self.stato = self.tmp / "stato"
-        (self.sorgente / "Personale" / "Backup").mkdir(parents=True)
-        (self.sorgente / "Lavoro").mkdir(parents=True)
-        self.archivio.mkdir()
+        self.source = self.tmp / "drive"
+        self.archive = self.tmp / "ssd"
+        self.state = self.tmp / "state"
+        (self.source / "Personal" / "Backup").mkdir(parents=True)
+        (self.source / "Work").mkdir(parents=True)
+        self.archive.mkdir()
 
-        self.grosso = self.sorgente / "Personale" / "Backup" / "grosso.zip"
-        self.grosso.write_bytes(b"x" * 2_000_000)
-        self.piccolo = self.sorgente / "Lavoro" / "piccolo.txt"
-        self.piccolo.write_text("ciao")
-        self.cartella = self.sorgente / "Lavoro" / "materiale"
-        self.cartella.mkdir()
-        (self.cartella / "a.bin").write_bytes(b"a" * 500_000)
-        (self.cartella / "b.bin").write_bytes(b"b" * 300_000)
-        self.nativo = self.sorgente / "Lavoro" / "documento.gdoc"
-        self.nativo.write_text('{"url": "https://docs.google.com/..."}')
+        self.big = self.source / "Personal" / "Backup" / "big.zip"
+        self.big.write_bytes(b"x" * 2_000_000)
+        self.small = self.source / "Work" / "small.txt"
+        self.small.write_text("hello")
+        self.folder = self.source / "Work" / "material"
+        self.folder.mkdir()
+        (self.folder / "a.bin").write_bytes(b"a" * 500_000)
+        (self.folder / "b.bin").write_bytes(b"b" * 300_000)
+        self.native = self.source / "Work" / "document.gdoc"
+        self.native.write_text('{"url": "https://docs.example.com/..."}')
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def stiva(self, *argomenti):
-        ambiente = dict(os.environ, STIVA_STATO=str(self.stato))
+    def stiva(self, *arguments):
+        env = dict(os.environ, STIVA_STATE=str(self.state))
+        env.pop("STIVA_STATO", None)
         return subprocess.run(
-            [sys.executable, str(STIVA), *argomenti],
-            capture_output=True, text=True, env=ambiente,
+            [sys.executable, str(STIVA), *arguments],
+            capture_output=True, text=True, env=env,
         )
 
-    def scrivi_piano(self, voci, verifica="dimensione", nome="piano.toml"):
-        righe = [
-            "versione = 1",
-            f'sorgente = "{self.sorgente}"',
-            "[archivio]",
-            f'radice = "{self.archivio}"',
-            'etichetta = "collaudo"',
-            "[predefiniti]",
-            f'verifica = "{verifica}"',
-            "briciole = true",
+    def write_plan(self, items, verify="size", name="plan.toml"):
+        lines = [
+            "version = 1",
+            f'source = "{self.source}"',
+            "[archive]",
+            f'root = "{self.archive}"',
+            'label = "testdisk"',
+            "[defaults]",
+            f'verify = "{verify}"',
+            "breadcrumbs = true",
         ]
-        for percorso, motivo in voci:
-            righe += ["[[voce]]", f'percorso = "{percorso}"', f'motivo = "{motivo}"']
-        p = self.tmp / nome
-        p.write_text("\n".join(righe))
+        for path, reason in items:
+            lines += ["[[item]]", f'path = "{path}"', f'reason = "{reason}"']
+        p = self.tmp / name
+        p.write_text("\n".join(lines))
         return p
 
-    def token_di(self, piano):
-        r = self.stiva("ispeziona", str(piano))
+    def token_for(self, plan):
+        r = self.stiva("inspect", str(plan))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        for riga in r.stdout.splitlines():
-            if "Token:" in riga:
-                return riga.split("Token:")[1].strip()
-        self.fail("nessun token emesso")
+        for line in r.stdout.splitlines():
+            if "Token:" in line:
+                return line.split("Token:")[1].strip()
+        self.fail("no token issued")
 
 
-class TestIspezione(Base):
-    def test_ispezione_pulita_emette_token(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "vecchio")])
-        r = self.stiva("ispeziona", str(piano))
+class TestInspect(Base):
+    def test_clean_inspection_issues_a_token(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "old")])
+        r = self.stiva("inspect", str(plan))
         self.assertEqual(r.returncode, 0)
         self.assertIn("Token:", r.stdout)
 
-    def test_percorso_inesistente_blocca(self):
-        piano = self.scrivi_piano([("Personale/Backup/fantasma.zip", "x")])
-        r = self.stiva("ispeziona", str(piano))
+    def test_missing_path_blocks(self):
+        plan = self.write_plan([("Personal/Backup/ghost.zip", "x")])
+        r = self.stiva("inspect", str(plan))
         self.assertEqual(r.returncode, 1)
-        self.assertIn("non esiste", r.stdout)
+        self.assertIn("does not exist", r.stdout)
         self.assertNotIn("Token:", r.stdout)
 
-    def test_nativo_google_rifiutato(self):
-        piano = self.scrivi_piano([("Lavoro/documento.gdoc", "x")])
-        r = self.stiva("ispeziona", str(piano))
+    def test_cloud_native_refused(self):
+        plan = self.write_plan([("Work/document.gdoc", "x")])
+        r = self.stiva("inspect", str(plan))
         self.assertEqual(r.returncode, 1)
-        self.assertIn("nativo Google", r.stdout)
+        self.assertIn("cloud-native", r.stdout)
 
-    def test_avvisa_sul_cestino(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "vecchio")])
-        r = self.stiva("ispeziona", str(piano))
-        self.assertIn("cestino", r.stdout.lower())
+    def test_warns_about_the_trash(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "old")])
+        r = self.stiva("inspect", str(plan))
+        self.assertIn("trash", r.stdout.lower())
 
 
-class TestCancello(Base):
-    def test_prova_non_tocca_niente(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "vecchio")])
-        r = self.stiva("esegui", str(piano))
+class TestGate(Base):
+    def test_dry_run_touches_nothing(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "old")])
+        r = self.stiva("run", str(plan))
         self.assertEqual(r.returncode, 0)
-        self.assertTrue(self.grosso.exists(), "la prova ha cancellato l'originale")
-        self.assertEqual(list(self.archivio.rglob("*.zip")), [])
+        self.assertTrue(self.big.exists(), "the dry run deleted the original")
+        self.assertEqual(list(self.archive.rglob("*.zip")), [])
 
-    def test_senza_token_non_esegue(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "vecchio")])
-        r = self.stiva("esegui", str(piano), "--esegui")
+    def test_no_token_no_run(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "old")])
+        r = self.stiva("run", str(plan), "--execute")
         self.assertEqual(r.returncode, 2)
-        self.assertTrue(self.grosso.exists())
+        self.assertTrue(self.big.exists())
 
-    def test_token_sbagliato_non_esegue(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "vecchio")])
-        r = self.stiva("esegui", str(piano), "--esegui", "--token", "sbagliato")
+    def test_wrong_token_no_run(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "old")])
+        r = self.stiva("run", str(plan), "--execute", "--token", "wrong")
         self.assertEqual(r.returncode, 2)
-        self.assertTrue(self.grosso.exists())
+        self.assertTrue(self.big.exists())
 
-    def test_piano_modificato_invalida_il_token(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "vecchio")])
-        token = self.token_di(piano)
-        # cambio il piano dopo l'ispezione: e' l'attacco che il token deve fermare
-        self.scrivi_piano(
-            [("Personale/Backup/grosso.zip", "vecchio"), ("Lavoro/piccolo.txt", "aggiunto")]
+    def test_changing_the_plan_invalidates_the_token(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "old")])
+        token = self.token_for(plan)
+        # change the plan after the inspection: this is the attack the token stops
+        self.write_plan(
+            [("Personal/Backup/big.zip", "old"), ("Work/small.txt", "added")]
         )
-        r = self.stiva("esegui", str(piano), "--esegui", "--token", token)
+        r = self.stiva("run", str(plan), "--execute", "--token", token)
         self.assertEqual(r.returncode, 2)
-        self.assertTrue(self.piccolo.exists(), "ha spostato una voce aggiunta di nascosto")
+        self.assertTrue(self.small.exists(), "it moved an item added behind your back")
 
 
-class TestSpostamento(Base):
-    def test_file_spostato_verificato_con_briciola(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "backup vecchio")])
-        token = self.token_di(piano)
-        r = self.stiva("esegui", str(piano), "--esegui", "--token", token)
+class TestMoving(Base):
+    def test_file_moved_verified_with_breadcrumb(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "old backup")])
+        token = self.token_for(plan)
+        r = self.stiva("run", str(plan), "--execute", "--token", token)
         self.assertEqual(r.returncode, 0, r.stdout)
 
-        copia = self.archivio / "Personale/Backup/grosso.zip"
-        self.assertTrue(copia.exists(), "la copia non c'e'")
-        self.assertEqual(copia.stat().st_size, 2_000_000)
-        self.assertFalse(self.grosso.exists(), "l'originale non e' stato rimosso")
+        copy = self.archive / "Personal/Backup/big.zip"
+        self.assertTrue(copy.exists(), "the copy is not there")
+        self.assertEqual(copy.stat().st_size, 2_000_000)
+        self.assertFalse(self.big.exists(), "the original was not removed")
 
-        briciola = self.grosso.with_name("grosso.zip.SPOSTATO.md")
-        self.assertTrue(briciola.exists(), "manca la briciola")
-        testo = briciola.read_text()
-        self.assertIn(str(copia), testo)
-        self.assertIn("backup vecchio", testo)
-        self.assertIn("collaudo", testo)
+        breadcrumb = self.big.with_name("big.zip.MOVED.md")
+        self.assertTrue(breadcrumb.exists(), "the breadcrumb is missing")
+        text = breadcrumb.read_text()
+        self.assertIn(str(copy), text)
+        self.assertIn("old backup", text)
+        self.assertIn("testdisk", text)
 
-    def test_cartella_spostata_lascia_nota_dentro(self):
-        piano = self.scrivi_piano([("Lavoro/materiale", "materiale freddo")])
-        token = self.token_di(piano)
-        r = self.stiva("esegui", str(piano), "--esegui", "--token", token)
+    def test_moved_folder_leaves_a_note_inside(self):
+        plan = self.write_plan([("Work/material", "cold material")])
+        token = self.token_for(plan)
+        r = self.stiva("run", str(plan), "--execute", "--token", token)
         self.assertEqual(r.returncode, 0, r.stdout)
 
-        self.assertTrue((self.archivio / "Lavoro/materiale/a.bin").exists())
-        self.assertTrue(self.cartella.exists(), "la cartella doveva restare")
-        self.assertFalse((self.cartella / "a.bin").exists())
-        self.assertTrue((self.cartella / "DOVE-SONO-FINITI-I-FILE.md").exists())
+        self.assertTrue((self.archive / "Work/material/a.bin").exists())
+        self.assertTrue(self.folder.exists(), "the folder had to stay")
+        self.assertFalse((self.folder / "a.bin").exists())
+        self.assertTrue((self.folder / "WHERE-DID-THE-FILES-GO.md").exists())
 
-    def test_manifesto_scritto(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "motivo mio")])
-        token = self.token_di(piano)
-        self.stiva("esegui", str(piano), "--esegui", "--token", token)
+    def test_manifest_written(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "my reason")])
+        token = self.token_for(plan)
+        self.stiva("run", str(plan), "--execute", "--token", token)
 
-        manifesto = self.stato / "manifesto.jsonl"
-        self.assertTrue(manifesto.exists())
-        voci = [json.loads(r) for r in manifesto.read_text().splitlines() if r.strip()]
-        self.assertEqual(len(voci), 1)
-        self.assertEqual(voci[0]["percorso"], "Personale/Backup/grosso.zip")
-        self.assertEqual(voci[0]["byte"], 2_000_000)
-        self.assertEqual(voci[0]["motivo"], "motivo mio")
-        self.assertEqual(voci[0]["disco"], "collaudo")
+        manifest = self.state / "manifest.jsonl"
+        self.assertTrue(manifest.exists())
+        entries = [json.loads(r) for r in manifest.read_text().splitlines() if r.strip()]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["path"], "Personal/Backup/big.zip")
+        self.assertEqual(entries[0]["bytes"], 2_000_000)
+        self.assertEqual(entries[0]["reason"], "my reason")
+        self.assertEqual(entries[0]["disk"], "testdisk")
 
-    def test_riesecuzione_non_fa_danni(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "x")])
-        token = self.token_di(piano)
-        self.stiva("esegui", str(piano), "--esegui", "--token", token)
-        r = self.stiva("esegui", str(piano), "--esegui", "--token", token)
+    def test_running_again_does_no_harm(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "x")])
+        token = self.token_for(plan)
+        self.stiva("run", str(plan), "--execute", "--token", token)
+        r = self.stiva("run", str(plan), "--execute", "--token", token)
         self.assertEqual(r.returncode, 0)
-        self.assertIn("gia' fatto", r.stdout)
-        voci = [json.loads(x) for x in (self.stato / "manifesto.jsonl").read_text().splitlines() if x.strip()]
-        self.assertEqual(len(voci), 1, "ha annotato due volte lo stesso spostamento")
+        self.assertIn("already done", r.stdout)
+        entries = [json.loads(x) for x in (self.state / "manifest.jsonl").read_text().splitlines() if x.strip()]
+        self.assertEqual(len(entries), 1, "it recorded the same move twice")
 
-    def test_sha256_verifica(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "x")], verifica="sha256")
-        token = self.token_di(piano)
-        r = self.stiva("esegui", str(piano), "--esegui", "--token", token)
+    def test_sha256_verification(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "x")], verify="sha256")
+        token = self.token_for(plan)
+        r = self.stiva("run", str(plan), "--execute", "--token", token)
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertFalse(self.grosso.exists())
+        self.assertFalse(self.big.exists())
 
 
-class TestRitrovaERipristina(Base):
-    def sposta_grosso(self):
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "backup del 2022")])
-        token = self.token_di(piano)
-        self.stiva("esegui", str(piano), "--esegui", "--token", token)
+class TestFindAndRestore(Base):
+    def move_big(self):
+        plan = self.write_plan([("Personal/Backup/big.zip", "backup from 2022")])
+        token = self.token_for(plan)
+        self.stiva("run", str(plan), "--execute", "--token", token)
 
-    def test_ritrova_per_pezzo_di_nome(self):
-        self.sposta_grosso()
-        r = self.stiva("ritrova", "grosso")
+    def test_find_by_part_of_the_name(self):
+        self.move_big()
+        r = self.stiva("find", "big")
         self.assertEqual(r.returncode, 0)
-        self.assertIn(str(self.archivio), r.stdout)
-        self.assertIn("raggiungibile adesso", r.stdout)
+        self.assertIn(str(self.archive), r.stdout)
+        self.assertIn("reachable now", r.stdout)
 
-    def test_ritrova_per_motivo(self):
-        self.sposta_grosso()
-        r = self.stiva("ritrova", "2022")
+    def test_find_by_reason(self):
+        self.move_big()
+        r = self.stiva("find", "2022")
         self.assertEqual(r.returncode, 0)
-        self.assertIn("grosso.zip", r.stdout)
+        self.assertIn("big.zip", r.stdout)
 
-    def test_stato_riassume(self):
-        self.sposta_grosso()
-        r = self.stiva("stato")
+    def test_status_summarises(self):
+        self.move_big()
+        r = self.stiva("status")
         self.assertEqual(r.returncode, 0)
-        self.assertIn("collaudo", r.stdout)
-        self.assertIn("grosso.zip", r.stdout)
+        self.assertIn("testdisk", r.stdout)
+        self.assertIn("big.zip", r.stdout)
 
-    def test_ripristina_rimette_a_posto(self):
-        self.sposta_grosso()
-        self.assertFalse(self.grosso.exists())
-        r = self.stiva("ripristina", "grosso")
+    def test_restore_puts_it_back(self):
+        self.move_big()
+        self.assertFalse(self.big.exists())
+        r = self.stiva("restore", "big")
         self.assertEqual(r.returncode, 0, r.stdout)
-        self.assertTrue(self.grosso.exists(), "non ha rimesso il file")
-        self.assertEqual(self.grosso.stat().st_size, 2_000_000)
-        self.assertFalse(self.grosso.with_name("grosso.zip.SPOSTATO.md").exists(),
-                         "la briciola doveva sparire")
-        self.assertTrue((self.archivio / "Personale/Backup/grosso.zip").exists(),
-                        "la copia in archivio non va toccata")
+        self.assertTrue(self.big.exists(), "it did not put the file back")
+        self.assertEqual(self.big.stat().st_size, 2_000_000)
+        self.assertFalse(self.big.with_name("big.zip.MOVED.md").exists(),
+                         "the breadcrumb had to go")
+        self.assertTrue((self.archive / "Personal/Backup/big.zip").exists(),
+                        "the archived copy must not be touched")
 
 
-class TestVerificaFallita(Base):
-    def test_originale_resta_se_la_copia_e_sbagliata(self):
-        """Se la destinazione contiene gia' un file diverso con lo stesso nome,
-        la verifica deve accorgersene e l'originale non si tocca."""
-        falsa = self.archivio / "Personale/Backup/grosso.zip"
-        falsa.parent.mkdir(parents=True)
-        falsa.write_bytes(b"y" * 999)
-        falsa.chmod(0o444)
-        os.chmod(falsa.parent, 0o555)  # rende la sovrascrittura impossibile
+class TestFailedVerification(Base):
+    def test_original_stays_if_the_copy_is_wrong(self):
+        """When the destination already holds a different file with the same
+        name, the verification has to notice and the original stays put."""
+        fake = self.archive / "Personal/Backup/big.zip"
+        fake.parent.mkdir(parents=True)
+        fake.write_bytes(b"y" * 999)
+        fake.chmod(0o444)
+        os.chmod(fake.parent, 0o555)  # makes overwriting impossible
 
-        piano = self.scrivi_piano([("Personale/Backup/grosso.zip", "x")])
-        token = self.token_di(piano)
-        r = self.stiva("esegui", str(piano), "--esegui", "--token", token)
+        plan = self.write_plan([("Personal/Backup/big.zip", "x")])
+        token = self.token_for(plan)
+        r = self.stiva("run", str(plan), "--execute", "--token", token)
 
-        os.chmod(falsa.parent, 0o755)
-        self.assertTrue(self.grosso.exists(),
-                        "ha cancellato l'originale nonostante la copia non fosse buona")
+        os.chmod(fake.parent, 0o755)
+        self.assertTrue(self.big.exists(),
+                        "it deleted the original even though the copy was not good")
         self.assertNotEqual(r.returncode, 0)
 
 

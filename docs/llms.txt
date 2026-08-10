@@ -1,98 +1,111 @@
 # stiva
 
-> CLI che sposta file pesanti fuori da una cartella sincronizzata col cloud verso un archivio locale. Verifica la copia prima di rimuovere l'originale, lascia una nota leggibile dove stava il file, e tiene un manifesto per ritrovarlo o rimetterlo a posto anche mesi dopo.
+> CLI that moves large files out of a cloud-synced folder into a local archive. It verifies the copy before removing the original, leaves a readable breadcrumb where the file used to be, and keeps a manifest so the file can be found again or put back months later.
 
-Un file Python, zero dipendenze, serve Python 3.11 o superiore. GPL-3.0.
-Codice: https://github.com/nerln/stiva
+Requires Python 3.11 or later. No third-party packages.
+Code: https://github.com/nerln/stiva
 
-## Quando usarlo
+## When to use it
 
-Quando l'utente deve liberare spazio in Google Drive, Dropbox o OneDrive spostando roba su un disco esterno o un NAS, e vuole poter ritrovare quello che ha spostato.
+When the user needs to free space in Google Drive, Dropbox or OneDrive, wants the material on an external disk or a NAS instead, and wants to find again what was moved.
 
-Non usarlo come backup: sposta, quindi dopo l'operazione il contenuto sta in un posto solo.
-Se la destinazione può essere un bucket S3, froster (https://github.com/dirkpetersen/froster) è più maturo.
+Do not use it as a backup. It moves files, so after the operation the content sits in one place only.
+If the destination can be an S3 bucket, froster (https://github.com/dirkpetersen/froster) is more mature.
 
-## Sequenza obbligata
+## Required sequence
 
-I comandi vanno usati in quest'ordine. Saltare `ispeziona` rende impossibile eseguire, perché `esegui --esegui` pretende il token che solo `ispeziona` emette.
+The commands go in this order. Skipping `inspect` makes execution impossible, because `run --execute` demands the token that only `inspect` prints.
 
-1. `stiva piano <sorgente> --archivio <destinazione> [--min 250MB] [--piu-vecchio-di 12m] [-o piano.toml]`
-   Scrive un piano TOML con una voce per file candidato, ognuna con dimensione e ultima modifica in commento.
-   Non tocca niente.
+1. `stiva plan <source> --archive <destination> [--min 250MB] [--older-than 12m] [-o plan.toml]`
+   Writes a TOML plan with one item per candidate file, each with its size and last modification in a comment.
+   Touches nothing.
 
-2. Far compilare all'utente il campo `motivo` di ogni voce e togliere quelle da tenere.
-   Il motivo finisce nella briciola e nel manifesto: è quello che rende comprensibile lo spostamento fra sei mesi.
+2. Have the user fill in the `reason` field of every item and delete the items to keep.
+   The reason ends up in the breadcrumb and in the manifest. It is what makes the move understandable six months later.
 
-3. `stiva ispeziona piano.toml`
-   Preflight. Non tocca niente. Riporta: peso totale, quanti byte sono gusci solo-cloud da scaricare, spazio libero a destinazione, voci senza motivo, nativi Google rifiutati, percorsi inesistenti.
-   Esce 0 e stampa `Token: <16 esadecimali>` se il piano è eseguibile. Esce 1 senza token se ci sono problemi.
+3. `stiva inspect plan.toml`
+   Preflight. Touches nothing. Reports: total size, how many bytes are cloud-only shells that must be downloaded, free space on the archive, items with no reason, Google native files rejected, paths that do not exist.
+   Exits 0 and prints `Token: <16 hex characters>` when the plan can run. Exits 1 with no token when there are problems.
 
-4. `stiva esegui piano.toml`
-   Prova a vuoto. È il comportamento predefinito e non sposta niente.
+4. `stiva run plan.toml`
+   Dry run. This is the default behavior and it moves nothing.
 
-5. `stiva esegui piano.toml --esegui --token <token>`
-   Esegue. Per ogni voce: copia, verifica, scrive briciola e manifesto, poi rimuove l'originale.
-   Esce 2 se il token manca o non corrisponde. Esce 1 se almeno una verifica è fallita.
+5. `stiva run plan.toml --execute --token <token>`
+   Runs for real. For each item: copy, verify, write breadcrumb and manifest, then remove the original.
+   Exits 2 when the token is missing or does not match. Exits 1 when at least one verification failed.
 
-## Dopo
+Full example:
 
-- `stiva stato` riassume cosa è stato spostato, quanto pesa, su quale disco.
-- `stiva ritrova <pezzo di nome o di motivo>` dice dove è finito e se il disco è collegato adesso.
-- `stiva ripristina <pezzo di nome>` rimette la voce al suo posto originale e toglie la briciola. Non tocca la copia in archivio.
+```
+stiva plan ~/Drive --archive /Volumes/SSD/Archive --min 250MB --older-than 12m -o plan.toml
+stiva inspect plan.toml
+stiva run plan.toml
+stiva run plan.toml --execute --token 2319a599aefabc5a
+```
 
-## Cose da dire all'utente, non da nascondere
+## Afterwards
 
-- Cancellare da un servizio sincronizzato non libera quota finché il cestino non viene svuotato a mano. Il cestino tiene tutto per trenta giorni. Lo spazio compare solo dopo.
-- I file di cui l'utente non è proprietario non consumano la sua quota: spostarli non serve a niente.
-- Dopo lo spostamento il contenuto esiste in una copia sola. Per il materiale insostituibile va fatta una seconda copia, e stiva non la fa.
+- `stiva status` sums up what was moved, how much it weighs, on which disk.
+- `stiva find "2019 campaign"` says where a file went and whether that disk is connected right now. The argument matches part of a name or part of a reason.
+- `stiva restore "big.zip"` puts the item back in its original place and deletes the breadcrumb. The copy in the archive stays.
 
-## Il token, e perché esiste
+## Things to tell the user, not to hide
 
-`ispeziona` calcola l'impronta del piano su sorgente, archivio e coppie percorso-motivo. Se il piano cambia dopo l'ispezione, il token non vale più e l'esecuzione si ferma con codice 2.
+- Deleting from a synced service does not free quota until the trash is emptied by hand. The trash keeps everything for thirty days. The space appears only after that.
+- Files the user does not own do not count against their quota. Moving them achieves nothing.
+- After the move the content exists in one copy. Irreplaceable material needs a second copy, and stiva does not make it.
 
-Serve a impedire che il piano venga modificato e la cancellazione avvenga nella stessa mossa. Se stai lavorando al posto di una persona: non aggirarlo generando il token e rieseguendo senza farle rileggere il piano. Il punto del cancello è che un umano abbia letto la lista prima che qualcosa venga rimosso.
+## The token, and why it exists
 
-## Formato del piano
+`inspect` computes a fingerprint of the plan over source, archive and the path/reason pairs. If the plan changes after inspection, the token stops being valid and execution halts with code 2.
+
+The token exists to stop the plan being edited and the deletion happening in the same move. If you are working on behalf of a person: do not get around it by generating the token and running again without making them reread the plan. The point of the gate is that a human has read the list before anything is removed.
+
+## Plan format
 
 ```toml
-versione = 1
-sorgente = "/percorso/della/cartella/sincronizzata"
+version = 1
+source = "/path/to/the/synced/folder"
 
-[archivio]
-radice = "/Volumes/SSD/Archivio"
-etichetta = "SSD2TB"
+[archive]
+root = "/Volumes/SSD/Archive"
+label = "SSD2TB"
 
-[predefiniti]
-verifica = "dimensione"   # oppure "sha256"
-briciole = true
+[defaults]
+verify = "size"   # or "sha256"
+breadcrumbs = true
 
-[[voce]]
-percorso = "Personale/Backup/archivio-2019.zip"
-motivo = "export del 2019, mai riaperto"
+[[item]]
+path = "Projects/Backups/archive-2019.zip"
+reason = "2019 export, never opened again"
 ```
 
-## Le sessioni di Claude Code seguono la cartella
+## Files left in place
 
-Quando `esegui` sposta una cartella che aveva sessioni di Claude Code archiviate in `~/.claude/projects/`, stiva le riaggancia da solo alla nuova posizione: copia la cartella delle sessioni sotto la nuova slug, riscrive il solo campo `cwd` nelle trascrizioni, aggiorna la chiave in `~/.claude.json` e lascia intatta la cartella vecchia.
+Where a file was, stiva writes `<name>.MOVED.md`. In the folder it writes `WHERE-DID-THE-FILES-GO.md`, listing what left and why.
 
-Riscrive solo `cwd`. Il contenuto dei messaggi resta com'era anche se cita il vecchio percorso: e' cronologia, non va falsificata.
+## Claude Code sessions follow the folder
 
-Si disattiva con `sessioni_claude = false` fra i predefiniti del piano.
+When `run` moves a folder that had Claude Code sessions stored under `~/.claude/projects/`, stiva re-points them at the new location on its own: it copies the session folder under the new slug, rewrites the `cwd` field in the transcripts, updates the key in `~/.claude.json` and leaves the old folder untouched.
 
-Per spostamenti fatti a mano, fuori da stiva:
+Only `cwd` is rewritten. The text of the messages stays as it was, even where it mentions the old path. That text is history, and history is not to be falsified.
+
+Turn this off with `claude_sessions = false` in the plan defaults.
+
+For moves done by hand, outside stiva:
 
 ```
-python3 claude_workspace.py --orfane                      # elenca le cartelle senza casa
-python3 claude_workspace.py /vecchio /nuovo --esegui      # riaggancia
+python3 claude_workspace.py --orphans                              # list the folders with no home
+python3 claude_workspace.py /old/path /new/path --execute          # re-point
 ```
 
-## Codici di uscita
+## Exit codes
 
-- 0 tutto bene
-- 1 problemi nel preflight, oppure almeno una verifica fallita in esecuzione
-- 2 token mancante o non valido
+- 0 all good
+- 1 problems in the preflight, or at least one verification failed during the run
+- 2 token missing or not valid
 
-## Dove tiene lo stato
+## Where it keeps its state
 
-`~/.local/state/stiva/manifesto.jsonl`, append-only, una riga JSON per spostamento.
-Si può cambiare con la variabile d'ambiente `STIVA_STATO`, utile nei collaudi.
+`~/.local/state/stiva/manifest.jsonl`, append-only, one JSON line per move.
+It can be pointed elsewhere with the `STIVA_STATE` environment variable, which is useful in tests.

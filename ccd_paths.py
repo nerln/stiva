@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
-"""Corregge i percorsi di lavoro nel registro sessioni dell'app Claude.
+"""Fix the working paths in the Claude desktop app session registry.
 
-Perche' esiste, separato da claude_workspace.py: Claude Code tiene DUE registri.
-Il CLI archivia le trascrizioni in ~/.claude/projects/<percorso-slugificato>/.
-L'app desktop tiene un file JSON per sessione sotto
+Why this exists next to claude_workspace.py: Claude Code keeps TWO registries.
+The CLI stores transcripts in ~/.claude/projects/<slugified-path>/. The desktop
+app keeps one JSON file per session under
 ~/Library/Application Support/Claude/claude-code-sessions/**/local_*.json,
-con dentro `cwd` e `originCwd`. Sistemare solo il primo non cambia quello che
-vedi nella lista sessioni dell'app: quelle restano a puntare al vuoto e l'app
-propone di archiviarle.
+holding `cwd` and `originCwd`. Fixing only the first changes nothing in the
+session list you see in the app: those keep pointing at nothing, and the app
+offers to archive them.
 
-Trappola pagata sul campo: mentre l'app gira, riscrive i suoi file dalla
-memoria e si riprende le tue correzioni. Con --attendi lo script aspetta che
-l'app sia chiusa e solo allora applica, cosi' la correzione regge.
+Trap paid for in the field: while the app runs it rewrites its own files from
+memory and takes your corrections back. With --when-closed the script acts only
+once the app is closed, so the fix holds.
 
-Uso:
-    python3 ccd_paths.py --elenca
-    python3 ccd_paths.py <vecchio> <nuovo> [--esegui] [--attendi]
+Usage:
+    python3 ccd_paths.py --list
+    python3 ccd_paths.py <old> <new> [--execute] [--wait]
+    python3 ccd_paths.py --when-closed        # one pass, for the LaunchAgent
 """
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -27,216 +29,219 @@ import time
 from pathlib import Path
 
 APP = Path.home() / "Library/Application Support/Claude"
-SESSIONI = APP / "claude-code-sessions"
+SESSIONS = APP / "claude-code-sessions"
 CONFIG = APP / "claude_desktop_config.json"
 WORKTREES = APP / "git-worktrees.json"
+MAP = Path.home() / ".config/stiva/ccd-paths.json"
+MAP_OLD = Path.home() / ".config/stiva/ccd-percorsi.json"  # written by 0.1.x
+CLI_PROJECTS = Path.home() / ".claude/projects"
 
 
-def app_in_esecuzione() -> bool:
-    """Vero se l'app desktop Claude e' aperta.
+def app_is_running() -> bool:
+    """True when the Claude desktop app is open.
 
-    Trappola pagata: `pgrep -f 'Claude.app/Contents/MacOS/Claude'` restituisce
-    zero anche con l'app aperta, e un rilevamento sbagliato qui e' peggio di
-    nessun guardiano, perche' scrive proprio mentre l'app puo' sovrascrivere.
-    Il percorso dell'eseguibile letto da `ps` invece si vede sempre. Escludo di
-    proposito il CLI, che gira da Application Support e ha un nome simile.
+    Trap paid for: `pgrep -f 'Claude.app/Contents/MacOS/Claude'` returns zero
+    even with the app open, and getting this wrong is worse than having no
+    guard at all, because it writes exactly while the app can overwrite. The
+    executable path read from `ps` is always visible. The CLI is excluded on
+    purpose: it runs from Application Support and has a near identical name.
     """
     r = subprocess.run(["ps", "-Ao", "pid,comm"], capture_output=True, text=True)
-    for riga in r.stdout.splitlines():
-        if "/Applications/Claude.app/Contents/MacOS/Claude" in riga:
+    for line in r.stdout.splitlines():
+        if "/Applications/Claude.app/Contents/MacOS/Claude" in line:
             return True
     return False
 
 
-def file_sessione() -> list[Path]:
-    return sorted(SESSIONI.rglob("local_*.json")) if SESSIONI.is_dir() else []
+def session_files() -> list[Path]:
+    return sorted(SESSIONS.rglob("local_*.json")) if SESSIONS.is_dir() else []
 
 
-def elenca() -> int:
-    rotte = []
-    for f in file_sessione():
+def cmd_list() -> int:
+    broken = []
+    for f in session_files():
         try:
             d = json.loads(f.read_text())
         except Exception:
             continue
         cwd = d.get("cwd", "")
         if cwd and not Path(cwd).exists():
-            rotte.append((d.get("title", "?"), cwd, f))
-    if not rotte:
-        print("  nessuna sessione dell'app punta a una cartella sparita")
+            broken.append((d.get("title", "?"), cwd, f))
+    if not broken:
+        print("  no app session points at a missing folder")
         return 0
-    print(f"  {len(rotte)} sessioni con la cartella di lavoro sparita:")
-    for titolo, cwd, _ in rotte:
-        print(f"    {titolo[:50]}")
+    print(f"  {len(broken)} sessions whose working folder is gone:")
+    for title, cwd, _ in broken:
+        print(f"    {title[:50]}")
         print(f"      {cwd}")
     return 0
 
 
-def sostituisci(o, vecchio: str, nuovo: str):
-    """Sostituisce anche dentro le chiavi: l'app ci mette i percorsi."""
+def replace_in(o, old: str, new: str):
+    """Replaces inside keys too: the app stores paths as dictionary keys."""
     if isinstance(o, str):
-        return o.replace(vecchio, nuovo)
+        return o.replace(old, new)
     if isinstance(o, dict):
         return {
-            (k.replace(vecchio, nuovo) if isinstance(k, str) else k): sostituisci(v, vecchio, nuovo)
+            (k.replace(old, new) if isinstance(k, str) else k): replace_in(v, old, new)
             for k, v in o.items()
         }
     if isinstance(o, list):
-        return [sostituisci(v, vecchio, nuovo) for v in o]
+        return [replace_in(v, old, new) for v in o]
     return o
 
 
-def applica(vecchio: str, nuovo: str, stampo: str) -> int:
-    toccati = 0
-    bersagli = file_sessione() + [CONFIG, WORKTREES]
-    for f in bersagli:
+def apply(old: str, new: str, stamp: str) -> int:
+    touched = 0
+    for f in session_files() + [CONFIG, WORKTREES]:
         if not f.is_file():
             continue
-        testo = f.read_text()
-        if vecchio not in testo:
+        text = f.read_text()
+        if old not in text:
             continue
         try:
-            dati = json.loads(testo)
+            data = json.loads(text)
         except Exception:
             continue
-        nuovi = sostituisci(dati, vecchio, nuovo)
-        if nuovi == dati:
+        updated = replace_in(data, old, new)
+        if updated == data:
             continue
-        shutil.copy2(f, f.with_suffix(f.suffix + f".bak-{stampo}"))
-        f.write_text(json.dumps(nuovi, ensure_ascii=False, indent=2))
-        json.loads(f.read_text())  # rivalida
-        toccati += 1
-        print(f"  corretto: {f.name}", flush=True)
-    return toccati
+        shutil.copy2(f, f.with_suffix(f.suffix + f".bak-{stamp}"))
+        f.write_text(json.dumps(updated, ensure_ascii=False, indent=2))
+        json.loads(f.read_text())  # revalidate
+        touched += 1
+        print(f"  fixed: {f.name}", flush=True)
+    return touched
 
 
-MAPPA = Path.home() / ".config/stiva/ccd-percorsi.json"
-PROGETTI_CLI = Path.home() / ".claude/projects"
+def _slug(path: str) -> str:
+    return re.sub(r"[^A-Za-z0-9-]", "-", path)
 
 
-def _slug(percorso: str) -> str:
-    import re
-    return re.sub(r"[^A-Za-z0-9-]", "-", percorso)
+def _retire_old_history(old: str, new: str) -> None:
+    """Take away the transcript folder of the path that no longer exists.
 
-
-def _ritira_cronologia_vecchia(vecchio: str, nuovo: str) -> None:
-    """Toglie di mezzo la cartella di cronologia del percorso ormai sparito.
-
-    Va fatto solo dopo aver smontato il ponte, e solo se ogni sessione che
-    contiene esiste gia' sotto il percorso nuovo: altrimenti si perde
-    cronologia. Non cancella: sposta in un deposito accanto.
+    Only after the bridge is gone, and only when every session it holds is
+    already under the new path: otherwise history is lost. It does not delete,
+    it moves the folder into a holding area.
     """
-    vecchia = PROGETTI_CLI / _slug(vecchio)
-    nuova = PROGETTI_CLI / _slug(nuovo)
-    if not vecchia.is_dir() or not nuova.is_dir():
+    old_dir = CLI_PROJECTS / _slug(old)
+    new_dir = CLI_PROJECTS / _slug(new)
+    if not old_dir.is_dir() or not new_dir.is_dir():
         return
-    manca = [f.name for f in vecchia.glob("*.jsonl") if not (nuova / f.name).exists()]
-    if manca:
-        print(f"[{time.strftime('%F %T')}] NON ritiro {vecchia.name}: "
-              f"{len(manca)} sessioni non sono nella nuova cartella", flush=True)
+    missing = [f.name for f in old_dir.glob("*.jsonl") if not (new_dir / f.name).exists()]
+    if missing:
+        print(f"[{time.strftime('%F %T')}] NOT retiring {old_dir.name}: "
+              f"{len(missing)} sessions are not in the new folder", flush=True)
         return
-    deposito = Path.home() / ".claude" / "projects-superati-2026-08-10"
-    deposito.mkdir(exist_ok=True)
-    destinazione = deposito / vecchia.name
-    if destinazione.exists():
-        shutil.rmtree(vecchia)
+    holding = Path.home() / ".claude" / "projects-superseded"
+    holding.mkdir(exist_ok=True)
+    destination = holding / old_dir.name
+    if destination.exists():
+        shutil.rmtree(old_dir)
     else:
-        shutil.move(str(vecchia), str(destinazione))
-    print(f"[{time.strftime('%F %T')}] cronologia del vecchio percorso ritirata "
-          f"(copia completa presente in {nuova.name})", flush=True)
+        shutil.move(str(old_dir), str(destination))
+    print(f"[{time.strftime('%F %T')}] old path history retired "
+          f"(complete copy present in {new_dir.name})", flush=True)
 
 
-def coppie_salvate() -> list[tuple[str, str]]:
-    """Coppie vecchio->nuovo da riapplicare finche' servono."""
-    if not MAPPA.is_file():
-        return []
-    try:
-        return [(c["vecchio"], c["nuovo"]) for c in json.loads(MAPPA.read_text())]
-    except Exception:
-        return []
-
-
-def ricorda(vecchio: str, nuovo: str) -> None:
-    MAPPA.parent.mkdir(parents=True, exist_ok=True)
-    coppie = [{"vecchio": v, "nuovo": n} for v, n in coppie_salvate()]
-    if not any(c["vecchio"] == vecchio for c in coppie):
-        coppie.append({"vecchio": vecchio, "nuovo": nuovo})
-        MAPPA.write_text(json.dumps(coppie, ensure_ascii=False, indent=2))
-
-
-def passata_se_chiusa() -> int:
-    """Una passata sola: agisce solo se l'app e' chiusa. Per il LaunchAgent.
-
-    Finche' l'app gira riscrive i suoi file dalla memoria, quindi correggere
-    mentre e' aperta non serve a niente. Qui aspettiamo il momento buono.
-    """
-    if app_in_esecuzione():
-        return 0
-    coppie = coppie_salvate()
-    if not coppie:
-        return 0
-    stampo = time.strftime("%Y%m%d-%H%M%S")
-    totale = 0
-    for vecchio, nuovo in coppie:
-        if not Path(nuovo).is_dir():
+def saved_pairs() -> list[tuple[str, str]]:
+    """old -> new pairs, reapplied for as long as they are needed."""
+    for path, italian in ((MAP, False), (MAP_OLD, True)):
+        if not path.is_file():
             continue
-        totale += applica(vecchio, nuovo, stampo)
+        try:
+            raw = json.loads(path.read_text())
+        except Exception:
+            continue
+        if italian:
+            return [(c["vecchio"], c["nuovo"]) for c in raw]
+        return [(c["old"], c["new"]) for c in raw]
+    return []
 
-    # Il ponte serve solo finche' l'app tiene il vecchio percorso in memoria.
-    # Ad app chiusa la correzione regge davvero, quindi il ponte va tolto:
-    # altrimenti resta un collegamento inerte nella radice del Drive.
-    for vecchio, nuovo in coppie:
-        p = Path(vecchio)
-        if p.is_symlink() and str(Path(p.resolve())) == str(Path(nuovo).resolve()):
+
+def remember(old: str, new: str) -> None:
+    MAP.parent.mkdir(parents=True, exist_ok=True)
+    pairs = [{"old": o, "new": n} for o, n in saved_pairs()]
+    if not any(c["old"] == old for c in pairs):
+        pairs.append({"old": old, "new": new})
+    MAP.write_text(json.dumps(pairs, ensure_ascii=False, indent=2))
+
+
+def pass_when_closed() -> int:
+    """One pass, acting only when the app is closed. For the LaunchAgent.
+
+    While the app runs it rewrites its files from memory, so fixing anything
+    then is pointless. Here we wait for the right moment.
+    """
+    if app_is_running():
+        return 0
+    pairs = saved_pairs()
+    if not pairs:
+        return 0
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    total = 0
+    for old, new in pairs:
+        if not Path(new).is_dir():
+            continue
+        total += apply(old, new, stamp)
+
+    # The bridge is needed only while the app holds the old path in memory.
+    # Once the app is closed the fix holds for real, so the bridge goes: it
+    # would otherwise stay as a dead link in the synced folder.
+    for old, new in pairs:
+        p = Path(old)
+        if p.is_symlink() and str(Path(p.resolve())) == str(Path(new).resolve()):
             p.unlink()
-            print(f"[{time.strftime('%F %T')}] ponte temporaneo rimosso: {vecchio}", flush=True)
-            _ritira_cronologia_vecchia(vecchio, nuovo)
+            print(f"[{time.strftime('%F %T')}] temporary bridge removed: {old}", flush=True)
+            _retire_old_history(old, new)
 
-    if totale:
-        print(f"[{time.strftime('%F %T')}] app chiusa: {totale} file corretti", flush=True)
+    if total:
+        print(f"[{time.strftime('%F %T')}] app closed: {total} files fixed", flush=True)
     return 0
 
 
 def main() -> int:
     argv = sys.argv[1:]
-    if "--se-chiusa" in argv:
-        return passata_se_chiusa()
-    if "--elenca" in argv:
-        return elenca()
+    if "--when-closed" in argv:
+        return pass_when_closed()
+    if "--list" in argv:
+        return cmd_list()
 
-    posizionali = [a for a in argv if not a.startswith("--")]
-    if len(posizionali) != 2:
+    positional = [a for a in argv if not a.startswith("--")]
+    if len(positional) != 2:
         print(__doc__)
         return 1
-    vecchio, nuovo = posizionali
-    if not Path(nuovo).is_dir():
-        print(f"  la nuova cartella non esiste: {nuovo}")
+    old, new = positional
+    if not Path(new).is_dir():
+        print(f"  the new folder does not exist: {new}")
         return 1
 
-    if not ("--esegui" in argv):
-        n = sum(1 for f in file_sessione() + [CONFIG, WORKTREES]
-                if f.is_file() and vecchio in f.read_text())
-        print(f"  prova: {n} file da correggere. Aggiungi --esegui.")
+    if "--execute" not in argv:
+        n = sum(1 for f in session_files() + [CONFIG, WORKTREES]
+                if f.is_file() and old in f.read_text())
+        print(f"  dry run: {n} files would be fixed. Add --execute.")
         return 0
 
-    if "--attendi" in argv:
-        print("  aspetto che l'app Claude venga chiusa...", flush=True)
-        while app_in_esecuzione():
+    if "--wait" in argv:
+        print("  waiting for the Claude app to be closed ...", flush=True)
+        while app_is_running():
             time.sleep(20)
-        time.sleep(5)  # lascio finire la scrittura di chiusura
-        print("  app chiusa, applico", flush=True)
-    elif app_in_esecuzione():
-        print("  ATTENZIONE: l'app e' in esecuzione e puo' riscrivere i suoi file.")
-        print("  Per una correzione che regge, usa --attendi.")
+        time.sleep(5)  # let the closing write finish
+        print("  app closed, applying", flush=True)
+    elif app_is_running():
+        print("  WARNING: the app is running and can rewrite its own files.")
+        print("  For a fix that holds, use --wait.")
 
-    stampo = time.strftime("%Y%m%d-%H%M%S")
-    n = applica(vecchio, nuovo, stampo)
-    print(f"  {n} file corretti, backup con suffisso .bak-{stampo}")
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    n = apply(old, new, stamp)
+    remember(old, new)
+    print(f"  {n} files fixed, backups with suffix .bak-{stamp}")
 
-    resti = [f.name for f in file_sessione() + [CONFIG, WORKTREES]
-             if f.is_file() and ".bak-" not in f.name and vecchio in f.read_text()]
-    print(f"  file ancora agganciati al vecchio percorso: {len(resti)}")
-    for r in resti:
+    left = [f.name for f in session_files() + [CONFIG, WORKTREES]
+            if f.is_file() and ".bak-" not in f.name and old in f.read_text()]
+    print(f"  files still pointing at the old path: {len(left)}")
+    for r in left:
         print(f"    {r}")
     return 0
 

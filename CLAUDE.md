@@ -1,50 +1,53 @@
-# stiva, note per chi ci lavora
+# stiva, notes for people working on it
 
-CLI che toglie peso da una cartella sincronizzata col cloud. Un file solo,
-`stiva.py`, zero dipendenze, Python 3.11 o superiore per `tomllib`.
+A CLI that takes weight off a folder synced with the cloud. The code lives in
+`stiva.py`. It needs Python 3.11 or later, for `tomllib`. No third-party packages.
 
-## Invarianti da non violare
+## Invariants you must not break
 
-Se un cambiamento rompe uno di questi, il cambiamento è sbagliato, non il collaudo.
+If a change breaks one of these, the change is wrong, not the test.
 
-1. **Mai cancellare prima della verifica.** La rimozione sta dopo il confronto di
-   numero file e byte, dentro lo stesso ramo di codice. Non spostarla altrove.
-2. **La traccia precede la rimozione.** Prima `annota()` e la briciola, poi
-   `unlink`/`rmtree`. L'ordine inverso lascia buchi muti se il processo muore.
-3. **Il token vincola il piano.** `impronta()` calcola l'hash su sorgente, archivio e
-   coppie (percorso, motivo). Aggiungere campi al calcolo va bene, toglierne no.
-4. **La prova a vuoto è il comportamento predefinito.** `--esegui` deve restare esplicito.
-5. **`ripristina` non tocca la copia in archivio.**
-6. **In `claude_workspace.py` si riscrive solo il campo `cwd`.** Il contenuto dei
-   messaggi e' cronologia: riscriverlo per farlo combaciare col nuovo percorso
-   sarebbe falsificare cosa e' successo. La cartella di sessioni originale non
-   si cancella mai.
+1. **Never delete before verifying.** Removal comes after the comparison of file
+   count and bytes, inside the same branch of code. Do not move it somewhere else.
+2. **The trail comes before the removal.** First `write_breadcrumb()` and the
+   manifest, then `unlink`/`rmtree`. The reverse order leaves silent holes if the
+   process dies.
+3. **The token binds the plan.** `fingerprint()` hashes the source, the archive and
+   the (path, reason) pairs. Adding fields to that computation is fine, removing
+   them is not.
+4. **The dry run is the default behavior.** `--execute` has to stay explicit.
+5. **`restore` does not touch the copy in the archive.**
+6. **In `claude_workspace.py` only the `cwd` field gets rewritten.** Message
+   contents are history: rewriting them to match the new path would falsify what
+   happened. The original session folder is never deleted.
 
-## Fatti misurati, non dedotti
+## Measured, not inferred
 
-- Su APFS, un file solo-cloud di Google Drive for Desktop ha `st_size` reale e
-  `st_blocks == 0`. È così che `e_guscio()` li riconosce. Misurato su un mount vero:
-  in una cartella lasciata sincronizzare da sola, la grande maggioranza dei file
-  sopra i 20 MB risulta un guscio.
-- `git status` dentro una cartella Drive si pianta sui gusci fino al timeout. Per
-  questo i repository non stanno in Drive.
-- I nativi Google pesano zero in locale e pesano davvero in quota, quindi spostarli
-  non libera niente e li rompe. `NATIVI_GOOGLE` esiste per rifiutarli.
-- Il cestino di Drive tiene la quota per 30 giorni. Nessun messaggio deve promettere
-  spazio liberato senza dire che il cestino va svuotato.
+- On APFS, a cloud-only file from Google Drive for Desktop has a real `st_size`
+  and `st_blocks == 0`. That is how `is_placeholder()` recognizes them. Measured on a
+  real mount: in a folder left to sync on its own, most files above 20 MB turn
+  out to be shells.
+- `git status` inside a Drive folder hangs on shells until it times out. That is
+  why repositories do not live in Drive.
+- Google native files take no space locally. They do take space in quota. Moving
+  them frees nothing and breaks them. `CLOUD_NATIVE` exists to refuse them.
+- The Drive trash holds the quota for 30 days. No message should promise freed
+  space without saying that the trash has to be emptied.
 
-## Perché non usa rclone
+## Why it does not use rclone
 
-La ricerca sullo stato dell'arte diceva di appoggiarsi a `rclone` per copia e verifica,
-e come motore avrebbe ragione. Non lo fa per una ragione pratica: rclone va installato
-e configurato con un giro OAuth nel browser prima di poter toccare Google Drive, mentre
-la copia con `shutil` funziona subito sul mount locale senza chiedere niente.
-Se un giorno serve il remote API (che eliminerebbe il problema dei gusci e permetterebbe
-`--drive-use-trash=false`), il punto di innesto è `copia_verificata()`: cambia lì e il
-resto regge.
+Research into the existing tools said to build on `rclone` for the copy and the
+verification, and as an engine that advice is right. stiva does not do it, for a
+practical reason. rclone has to be installed and configured through an OAuth round
+trip in the browser before it can touch Google Drive. Copying with `shutil` works
+right away on the local mount and asks for nothing.
 
-## Collaudi
+If the remote API is ever needed (it would remove the shell problem and would
+allow `--drive-use-trash=false`), the graft point is `verified_copy()`: change it
+there and the rest holds.
 
-`python3 test_stiva.py`, 18 casi. Il più importante è
-`test_originale_resta_se_la_copia_e_sbagliata`: rende la destinazione non scrivibile e
-pretende che l'originale sopravviva.
+## Tests
+
+`python3 test_stiva.py`. The one that matters most is
+`test_original_stays_if_the_copy_is_wrong`: it makes the destination unwritable
+and demands that the original survive.

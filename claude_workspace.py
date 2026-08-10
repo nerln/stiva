@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""Fa seguire le sessioni di Claude Code a una cartella che si e' spostata.
+"""Make Claude Code sessions follow a folder that moved.
 
-Claude Code archivia la cronologia in ~/.claude/projects/<percorso-slugificato>/,
-e tiene una mappa per percorso assoluto in ~/.claude.json. Se sposti la cartella
-di lavoro, le sessioni restano orfane: esistono ancora ma non le trova piu'
-nessuno, perche' nessuno aprira' mai piu' una sessione dal vecchio percorso.
+Claude Code stores transcripts in ~/.claude/projects/<slugified-path>/ and keeps
+a map keyed by absolute path in ~/.claude.json. Move the working folder and the
+sessions are orphaned: they still exist, nobody finds them again, because nobody
+will ever open a session from the old path.
 
-Questo le riaggancia alla nuova posizione.
+This re-points them at the new location.
 
-Cosa tocca e cosa no:
-  - copia la cartella delle sessioni sotto la slug nuova, lasciando intatta la vecchia
-  - dentro le trascrizioni riscrive SOLO il campo di primo livello `cwd`, che e'
-    quello che Claude Code usa per riprendere
-  - non tocca il contenuto dei messaggi: quella e' cronologia, e riscriverla
-    sarebbe falsificare cosa e' successo davvero
-  - aggiorna la chiave in ~/.claude.json, con backup accanto
+What it touches and what it does not:
+  - copies the session folder under the new slug, leaving the old one alone
+  - inside the transcripts it rewrites ONLY the top level `cwd` field, which is
+    what Claude Code uses to resume
+  - it does not touch message content: that is history, and rewriting it would
+    falsify what actually happened
+  - it updates the key in ~/.claude.json, with a backup next to it
 
-Uso:
-    python3 claude_workspace.py <vecchio-percorso> <nuovo-percorso> [--esegui]
-    python3 claude_workspace.py --orfane          # elenca le cartelle senza casa
+Usage:
+    python3 claude_workspace.py <old-path> <new-path> [--execute]
+    python3 claude_workspace.py --orphans        # session folders with no home
 """
 from __future__ import annotations
 
@@ -30,186 +30,191 @@ import sys
 import time
 from pathlib import Path
 
-PROGETTI = Path.home() / ".claude" / "projects"
+PROJECTS = Path.home() / ".claude" / "projects"
 CONFIG = Path.home() / ".claude.json"
 
 
-def slug(percorso: str | Path) -> str:
-    """Il nome di cartella che Claude Code usa per un percorso di lavoro.
+def slug(path: str | Path) -> str:
+    """The folder name Claude Code uses for a working directory.
 
-    Regola dedotta e verificata sui percorsi gia' presenti sulla macchina:
-    ogni carattere che non sia lettera, cifra o trattino diventa un trattino.
-    Cosi' '/Users/x/Il mio Drive/MONTAGGIO_VIDEO' diventa
-    '-Users-x-Il-mio-Drive-MONTAGGIO-VIDEO'.
+    Rule derived and checked against the folders already on the machine: every
+    character that is not a letter, a digit or a hyphen becomes a hyphen. So
+    '/Users/x/My Drive/VIDEO_EDIT' becomes '-Users-x-My-Drive-VIDEO-EDIT'.
     """
-    return re.sub(r"[^A-Za-z0-9-]", "-", str(percorso))
+    return re.sub(r"[^A-Za-z0-9-]", "-", str(path))
 
 
-def verifica_regola() -> tuple[int, int]:
-    """Controlla la regola di slug contro le cartelle vere. (giusti, totali)"""
+def verify_rule() -> tuple[int, int]:
+    """Check the slug rule against the real folders. (correct, total)"""
     if not CONFIG.exists():
         return (0, 0)
     try:
-        percorsi = list(json.load(open(CONFIG)).get("projects", {}))
+        paths = list(json.load(open(CONFIG)).get("projects", {}))
     except Exception:
         return (0, 0)
-    giusti = sum(1 for p in percorsi if (PROGETTI / slug(p)).is_dir())
-    return giusti, len(percorsi)
+    correct = sum(1 for p in paths if (PROJECTS / slug(p)).is_dir())
+    return correct, len(paths)
 
 
-def riscrivi_cwd(file_jsonl: Path, vecchio: str, nuovo: str) -> int:
-    """Sostituisce il solo campo cwd. Torna quante righe ha cambiato."""
-    righe_nuove = []
-    cambiate = 0
-    with open(file_jsonl, encoding="utf-8") as f:
-        for riga in f:
-            spoglia = riga.strip()
-            if not spoglia:
-                righe_nuove.append(riga)
+def rewrite_cwd(jsonl_file: Path, old: str, new: str) -> int:
+    """Replace the cwd field only. Returns how many lines changed."""
+    out = []
+    changed = 0
+    with open(jsonl_file, encoding="utf-8") as f:
+        for line in f:
+            stripped = line.strip()
+            if not stripped:
+                out.append(line)
                 continue
             try:
-                d = json.loads(spoglia)
+                d = json.loads(stripped)
             except json.JSONDecodeError:
-                righe_nuove.append(riga)  # riga illeggibile: la lascio com'e'
+                out.append(line)  # unreadable line: leave it as it is
                 continue
-            if isinstance(d, dict) and d.get("cwd") == vecchio:
-                d["cwd"] = nuovo
-                cambiate += 1
-                righe_nuove.append(json.dumps(d, ensure_ascii=False) + "\n")
+            if isinstance(d, dict) and d.get("cwd") == old:
+                d["cwd"] = new
+                changed += 1
+                out.append(json.dumps(d, ensure_ascii=False) + "\n")
             elif isinstance(d, dict) and isinstance(d.get("cwd"), str) \
-                    and d["cwd"].startswith(vecchio + os.sep):
-                d["cwd"] = nuovo + d["cwd"][len(vecchio):]
-                cambiate += 1
-                righe_nuove.append(json.dumps(d, ensure_ascii=False) + "\n")
+                    and d["cwd"].startswith(old + os.sep):
+                d["cwd"] = new + d["cwd"][len(old):]
+                changed += 1
+                out.append(json.dumps(d, ensure_ascii=False) + "\n")
             else:
-                righe_nuove.append(riga)
-    if cambiate:
-        file_jsonl.write_text("".join(righe_nuove), encoding="utf-8")
-    return cambiate
+                out.append(line)
+    if changed:
+        jsonl_file.write_text("".join(out), encoding="utf-8")
+    return changed
 
 
-def aggiorna_config(vecchio: str, nuovo: str) -> bool:
-    """Sposta la chiave del progetto in ~/.claude.json. Torna True se ha cambiato."""
+def update_config(old: str, new: str) -> bool:
+    """Move the project key in ~/.claude.json. True when something changed."""
     if not CONFIG.exists():
         return False
     try:
-        dati = json.load(open(CONFIG))
+        data = json.load(open(CONFIG))
     except Exception:
         return False
-    progetti = dati.get("projects")
-    if not isinstance(progetti, dict) or vecchio not in progetti:
+    projects = data.get("projects")
+    if not isinstance(projects, dict) or old not in projects:
         return False
     shutil.copy(CONFIG, CONFIG.with_suffix(f".json.bak-{time.strftime('%Y%m%d-%H%M%S')}"))
-    progetti[nuovo] = progetti.pop(vecchio)
+    projects[new] = projects.pop(old)
     tmp = CONFIG.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(dati, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(CONFIG)
     return True
 
 
-def migra(vecchio: str, nuovo: str, applica: bool = False) -> dict:
-    """Riaggancia le sessioni del vecchio percorso alla nuova posizione."""
-    vecchio = os.path.abspath(os.path.expanduser(vecchio))
-    nuovo = os.path.abspath(os.path.expanduser(nuovo))
-    sorgente = PROGETTI / slug(vecchio)
-    destinazione = PROGETTI / slug(nuovo)
+def migrate(old: str, new: str, apply: bool = False) -> dict:
+    """Re-point the sessions of the old path at the new location."""
+    old = os.path.abspath(os.path.expanduser(old))
+    new = os.path.abspath(os.path.expanduser(new))
+    source = PROJECTS / slug(old)
+    destination = PROJECTS / slug(new)
 
-    esito = {
-        "vecchio": vecchio,
-        "nuovo": nuovo,
-        "cartella_sessioni": str(sorgente),
-        "nuova_cartella": str(destinazione),
-        "sessioni": 0,
-        "righe_cwd": 0,
+    result = {
+        "old": old,
+        "new": new,
+        "session_folder": str(source),
+        "new_folder": str(destination),
+        "sessions": 0,
+        "cwd_lines": 0,
         "config": False,
-        "stato": "",
+        "status": "",
     }
 
-    if not sorgente.is_dir():
-        esito["stato"] = "nessuna sessione da spostare"
-        return esito
+    if not source.is_dir():
+        result["status"] = "no sessions to move"
+        return result
 
-    esito["sessioni"] = len(list(sorgente.glob("*.jsonl")))
+    result["sessions"] = len(list(source.glob("*.jsonl")))
 
-    if destinazione.exists():
-        esito["stato"] = "la destinazione esiste gia', non tocco niente"
-        return esito
+    if destination.exists():
+        result["status"] = "the destination already exists, nothing touched"
+        return result
 
-    if not applica:
-        esito["stato"] = "prova: copierei le sessioni e riscriverei il campo cwd"
-        return esito
+    if not apply:
+        result["status"] = "dry run: would copy the sessions and rewrite the cwd field"
+        return result
 
-    shutil.copytree(sorgente, destinazione)
-    totale = 0
-    for f in destinazione.glob("*.jsonl"):
-        totale += riscrivi_cwd(f, vecchio, nuovo)
-    esito["righe_cwd"] = totale
-    esito["config"] = aggiorna_config(vecchio, nuovo)
-    esito["stato"] = "fatto, la cartella vecchia resta al suo posto come rete"
-    return esito
+    shutil.copytree(source, destination)
+    total = 0
+    for f in destination.glob("*.jsonl"):
+        total += rewrite_cwd(f, old, new)
+    result["cwd_lines"] = total
+    result["config"] = update_config(old, new)
+    result["status"] = "done, the old folder stays where it is"
+    return result
 
 
-def orfane() -> list[tuple[Path, str, int]]:
-    """Cartelle di sessioni il cui percorso di lavoro non esiste piu'."""
-    fuori = []
-    if not PROGETTI.is_dir():
-        return fuori
-    percorsi_noti = {}
-    if CONFIG.exists():
-        try:
-            percorsi_noti = {slug(p): p for p in json.load(open(CONFIG)).get("projects", {})}
-        except Exception:
-            pass
-    for d in sorted(PROGETTI.iterdir()):
+def orphans() -> list[tuple[Path, str, int]]:
+    """Session folders whose working directory is gone.
+
+    Reads the real cwd from the first transcript line instead of guessing it
+    back from the folder name: guessing fails on paths holding spaces or dots.
+    """
+    out = []
+    if not PROJECTS.is_dir():
+        return out
+    for d in sorted(PROJECTS.iterdir()):
         if not d.is_dir():
             continue
-        vero = percorsi_noti.get(d.name)
-        if vero is None:
-            # ricostruzione approssimata: utile solo per segnalare, non per agire
-            vero = "/" + d.name[1:].replace("-", "/")
-            if Path(vero).exists():
-                continue
-            # senza il percorso vero non posso dire con certezza che sia orfana
-            sessioni = len(list(d.glob("*.jsonl")))
-            if sessioni:
-                fuori.append((d, "percorso non registrato", sessioni))
+        files = sorted(d.glob("*.jsonl"))
+        if not files:
             continue
-        if not Path(vero).exists():
-            fuori.append((d, vero, len(list(d.glob("*.jsonl")))))
-    return fuori
+        cwd = ""
+        for f in files:
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        if '"cwd"' not in line:
+                            continue
+                        try:
+                            cwd = json.loads(line).get("cwd", "")
+                        except json.JSONDecodeError:
+                            cwd = ""
+                        break
+            except OSError:
+                continue
+            if cwd:
+                break
+        if cwd and not Path(cwd).exists():
+            out.append((d, cwd, len(files)))
+    return out
 
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    giusti, totali = verifica_regola()
-    if totali:
-        print(f"  regola di slug verificata su {giusti}/{totali} percorsi noti")
+    correct, total = verify_rule()
+    if total:
+        print(f"  slug rule checked against {correct}/{total} known paths")
 
-    if "--orfane" in argv:
-        elenco = orfane()
-        if not elenco:
-            print("  nessuna cartella di sessioni orfana")
+    if "--orphans" in argv:
+        found = orphans()
+        if not found:
+            print("  no orphaned session folders")
             return 0
-        print(f"  {len(elenco)} cartelle di sessioni senza casa:")
-        for d, vero, n in elenco:
-            print(f"    {n:>3} sessioni  {d.name}")
-            print(f"                percorso sparito: {vero}")
+        print(f"  {len(found)} session folders with no home:")
+        for d, real, n in found:
+            print(f"    {n:>3} sessions  {d.name}")
+            print(f"                path gone: {real}")
         return 0
 
-    applica = "--esegui" in argv
-    posizionali = [a for a in argv if not a.startswith("--")]
-    if len(posizionali) != 2:
+    apply = "--execute" in argv
+    positional = [a for a in argv if not a.startswith("--")]
+    if len(positional) != 2:
         print(__doc__)
         return 1
 
-    esito = migra(posizionali[0], posizionali[1], applica)
-    print(f"  {esito['sessioni']} sessioni in {Path(esito['cartella_sessioni']).name}")
-    print(f"  verso {Path(esito['nuova_cartella']).name}")
-    if esito["righe_cwd"]:
-        print(f"  campo cwd riscritto su {esito['righe_cwd']} righe")
-    if esito["config"]:
-        print("  chiave aggiornata in ~/.claude.json (backup accanto)")
-    print(f"  {esito['stato']}")
+    result = migrate(positional[0], positional[1], apply)
+    print(f"  {result['sessions']} sessions in {Path(result['session_folder']).name}")
+    print(f"  towards {Path(result['new_folder']).name}")
+    if result["cwd_lines"]:
+        print(f"  cwd field rewritten on {result['cwd_lines']} lines")
+    if result["config"]:
+        print("  key updated in ~/.claude.json (backup next to it)")
+    print(f"  {result['status']}")
     return 0
 
 

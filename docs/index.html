@@ -1,234 +1,235 @@
 <!doctype html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>stiva, toglie peso dal cloud senza perdere niente</title>
-<meta name="description" content="CLI che sposta file pesanti fuori da una cartella sincronizzata col cloud. Verifica prima di cancellare, lascia una nota dove stava il file, tiene un registro per ritrovarlo.">
+<title>stiva, moves weight out of a cloud folder without losing anything</title>
+<meta name="description" content="A CLI that moves large files out of a cloud-synced folder. It verifies before deleting, leaves a readable breadcrumb where the file used to be, and keeps a manifest so you can find it again.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <meta property="og:title" content="stiva">
-<meta property="og:description" content="Toglie peso da una cartella sincronizzata col cloud senza perdere niente.">
+<meta property="og:description" content="Moves weight out of a cloud-synced folder without losing anything.">
 <meta property="og:type" content="website">
 <style>
   :root {
-    --sfondo: #fbfaf8;
-    --testo: #1a1a1a;
-    --tenue: #5f5f5f;
-    --bordo: #e3e0da;
-    --accento: #1f5f4a;
-    --codice-sfondo: #f2efe9;
-    --terminale-sfondo: #14201c;
-    --terminale-testo: #d6e5de;
-    --terminale-tenue: #7d9a8f;
+    --bg: #fbfaf8;
+    --text: #1a1a1a;
+    --muted: #5f5f5f;
+    --border: #e3e0da;
+    --accent: #1f5f4a;
+    --code-bg: #f2efe9;
+    --term-bg: #14201c;
+    --term-text: #d6e5de;
+    --term-muted: #7d9a8f;
+    --term-accent: #6fd3ac;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --sfondo: #14161a;
-      --testo: #e8e6e3;
-      --tenue: #a0a0a0;
-      --bordo: #2b2f36;
-      --accento: #6fd3ac;
-      --codice-sfondo: #1c2027;
-      --terminale-sfondo: #0d1512;
-      --terminale-testo: #d6e5de;
-      --terminale-tenue: #6f8a80;
+      --bg: #14161a;
+      --text: #e8e6e3;
+      --muted: #a0a0a0;
+      --border: #2b2f36;
+      --accent: #6fd3ac;
+      --code-bg: #1c2027;
+      --term-bg: #0d1512;
+      --term-text: #d6e5de;
+      --term-muted: #6f8a80;
+      --term-accent: #6fd3ac;
     }
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    background: var(--sfondo);
-    color: var(--testo);
+    background: var(--bg);
+    color: var(--text);
     font: 17px/1.65 ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
-  .foglio { max-width: 760px; margin: 0 auto; padding: 0 24px 96px; }
+  .sheet { max-width: 760px; margin: 0 auto; padding: 0 24px 96px; }
   header { padding: 88px 0 8px; }
   h1 {
     font-size: 62px; line-height: 1; letter-spacing: -0.03em;
     margin: 0 0 14px; font-weight: 640;
   }
-  .sottotitolo { font-size: 22px; line-height: 1.4; color: var(--tenue); margin: 0 0 30px; max-width: 30em; }
+  .subtitle { font-size: 22px; line-height: 1.4; color: var(--muted); margin: 0 0 30px; max-width: 30em; }
   h2 {
     font-size: 15px; text-transform: uppercase; letter-spacing: 0.09em;
-    color: var(--accento); margin: 56px 0 16px; font-weight: 620;
+    color: var(--accent); margin: 56px 0 16px; font-weight: 620;
   }
   h3 { font-size: 18px; margin: 26px 0 6px; font-weight: 620; }
   p { margin: 0 0 16px; }
-  a { color: var(--accento); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
   code {
     font: 14px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
-    background: var(--codice-sfondo); padding: 2px 6px; border-radius: 5px;
+    background: var(--code-bg); padding: 2px 6px; border-radius: 5px;
   }
-  .terminale {
-    background: var(--terminale-sfondo); color: var(--terminale-testo);
+  .terminal {
+    background: var(--term-bg); color: var(--term-text);
     border-radius: 12px; padding: 22px 24px; overflow-x: auto;
     font: 14px/1.75 ui-monospace, "SF Mono", Menlo, monospace;
     margin: 0 0 20px;
   }
-  .terminale .c { color: var(--terminale-tenue); }
-  .terminale .p { color: var(--accento); }
-  .terminale code { background: none; padding: 0; font-size: inherit; }
-  ol.punti { padding-left: 0; list-style: none; counter-reset: n; margin: 0 0 20px; }
-  ol.punti li {
+  .terminal .c { color: var(--term-muted); }
+  .terminal .p { color: var(--term-accent); }
+  .terminal code { background: none; padding: 0; font-size: inherit; }
+  ol.points { padding-left: 0; list-style: none; counter-reset: n; margin: 0 0 20px; }
+  ol.points li {
     counter-increment: n; position: relative; padding-left: 42px; margin-bottom: 15px;
   }
-  ol.punti li::before {
+  ol.points li::before {
     content: counter(n); position: absolute; left: 0; top: 1px;
     width: 26px; height: 26px; border-radius: 50%;
-    background: var(--codice-sfondo); color: var(--accento);
+    background: var(--code-bg); color: var(--accent);
     font: 600 13px/26px ui-monospace, monospace; text-align: center;
   }
-  .riquadro {
-    border: 1px solid var(--bordo); border-radius: 12px;
+  .box {
+    border: 1px solid var(--border); border-radius: 12px;
     padding: 20px 24px; margin: 0 0 20px; background: transparent;
   }
-  .riquadro h3 { margin-top: 0; }
-  ul.spoglia { list-style: none; padding: 0; margin: 0 0 16px; }
-  ul.spoglia li { padding-left: 20px; position: relative; margin-bottom: 9px; }
-  ul.spoglia li::before {
+  .box h3 { margin-top: 0; }
+  ul.plain { list-style: none; padding: 0; margin: 0 0 16px; }
+  ul.plain li { padding-left: 20px; position: relative; margin-bottom: 9px; }
+  ul.plain li::before {
     content: ""; position: absolute; left: 2px; top: 11px;
-    width: 6px; height: 6px; border-radius: 50%; background: var(--accento);
+    width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
   }
   table { width: 100%; border-collapse: collapse; margin: 0 0 20px; font-size: 15px; }
-  th, td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--bordo); vertical-align: top; }
-  th { font-weight: 620; color: var(--tenue); font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; }
+  th, td { text-align: left; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-weight: 620; color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.05em; }
   footer {
-    margin-top: 72px; padding-top: 26px; border-top: 1px solid var(--bordo);
-    color: var(--tenue); font-size: 15px;
+    margin-top: 72px; padding-top: 26px; border-top: 1px solid var(--border);
+    color: var(--muted); font-size: 15px;
   }
-  .bottoni { display: flex; gap: 12px; flex-wrap: wrap; margin: 0 0 8px; }
-  .bottone {
+  .buttons { display: flex; gap: 12px; flex-wrap: wrap; margin: 0 0 8px; }
+  .button {
     display: inline-block; padding: 11px 20px; border-radius: 9px;
-    background: var(--accento); color: var(--sfondo); text-decoration: none;
+    background: var(--accent); color: var(--bg); text-decoration: none;
     font-weight: 600; font-size: 15px;
   }
-  .bottone.secondario { background: transparent; color: var(--testo); border: 1px solid var(--bordo); }
+  .button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
   @media (max-width: 620px) {
     h1 { font-size: 44px; }
-    .sottotitolo { font-size: 19px; }
+    .subtitle { font-size: 19px; }
     header { padding-top: 56px; }
   }
 </style>
 </head>
 <body>
-<div class="foglio">
+<div class="sheet">
 
 <header>
   <h1>stiva</h1>
-  <p class="sottotitolo">Toglie peso da una cartella sincronizzata col cloud senza perdere niente, e senza che tu debba ricordarti dove hai messo le cose.</p>
-  <div class="bottoni">
-    <a class="bottone" href="https://github.com/nerln/stiva">Codice su GitHub</a>
-    <a class="bottone secondario" href="llms.txt">llms.txt</a>
+  <p class="subtitle">Moves weight out of a cloud-synced folder without losing anything, and without asking you to remember where you put things.</p>
+  <div class="buttons">
+    <a class="button" href="https://github.com/nerln/stiva">Code on GitHub</a>
+    <a class="button secondary" href="llms.txt">llms.txt</a>
   </div>
 </header>
 
-<h2>Il problema</h2>
-<p>Hai venti gigabyte nel cloud, il piano a pagamento sta per finire, e metà di quel peso è roba che non apri da anni. La sposti su un disco esterno. Sei mesi dopo non ricordi più su quale disco, né perché l'avevi spostata, e il file che cerchi non è più dove lo cerchi.</p>
+<h2>The problem</h2>
+<p>You have twenty gigabytes in the cloud, the paid plan is about to run out, and half of that weight is material you have not opened in years. You move it to an external disk. Six months later you no longer remember which disk, or why you moved it, and the file you want is not where you look for it.</p>
 
-<h2>Installazione</h2>
-<div class="terminale">
-<span class="c"># serve solo Python 3.11 o superiore, nessuna dipendenza</span><br>
+<h2>Installation</h2>
+<div class="terminal">
+<span class="c"># Python 3.11 or later, no third-party packages</span><br>
 <span class="p">$</span> git clone https://github.com/nerln/stiva.git<br>
 <span class="p">$</span> ln -s "$PWD/stiva/stiva.py" ~/.local/bin/stiva
 </div>
 
-<h2>Come si usa</h2>
-<div class="terminale">
-<span class="c"># 1. guarda cosa pesa e proponi un piano</span><br>
-<span class="p">$</span> stiva piano ~/Drive --archivio /Volumes/SSD/Archivio \<br>
-&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;--min 250MB --piu-vecchio-di 12m<br>
-&nbsp;&nbsp;18 voci, 13.41 GB in totale<br>
+<h2>How to use it</h2>
+<div class="terminal">
+<span class="c"># 1. look at what is heavy and propose a plan</span><br>
+<span class="p">$</span> stiva plan ~/Drive --archive /Volumes/SSD/Archive \<br>
+&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;--min 250MB --older-than 12m -o plan.toml<br>
+&nbsp;&nbsp;18 items, 13.41 GB in total<br>
 <br>
-<span class="c"># 2. apri piano.toml, scrivi i motivi, togli le voci che vuoi tenere</span><br>
+<span class="c"># 2. open plan.toml, write the reasons, remove the items you want to keep</span><br>
 <br>
-<span class="c"># 3. preflight: non tocca niente</span><br>
-<span class="p">$</span> stiva ispeziona piano.toml<br>
-&nbsp;&nbsp;2.48 GB &nbsp;&nbsp;&nbsp;1 file &nbsp;Archivio/export-2019.zip &nbsp;[2.48 GB da scaricare]<br>
-&nbsp;&nbsp;387.11 MB &nbsp;&nbsp;1 file &nbsp;Video/convegno-2021.mp4 &nbsp;[387.11 MB da scaricare]<br>
-&nbsp;&nbsp;da scaricare dal cloud prima di copiare: 2.86 GB<br>
-&nbsp;&nbsp;spazio sulla destinazione: 481.40 GB<br>
-&nbsp;&nbsp;ispezione superata. Token: 2319a599aefabc5a<br>
+<span class="c"># 3. preflight: it touches nothing</span><br>
+<span class="p">$</span> stiva inspect plan.toml<br>
+&nbsp;&nbsp;2.48 GB &nbsp;&nbsp;&nbsp;1 file &nbsp;Archive/export-2019.zip &nbsp;[2.48 GB to download]<br>
+&nbsp;&nbsp;387.11 MB &nbsp;&nbsp;1 file &nbsp;Video/conference-2021.mp4 &nbsp;[387.11 MB to download]<br>
+&nbsp;&nbsp;to download from the cloud before copying: 2.86 GB<br>
+&nbsp;&nbsp;free space on the archive: 481.40 GB<br>
+&nbsp;&nbsp;inspection passed. Token: 2319a599aefabc5a<br>
 <br>
-<span class="c"># 4. prova a vuoto, che è il comportamento predefinito</span><br>
-<span class="p">$</span> stiva esegui piano.toml<br>
+<span class="c"># 4. dry run, which is the default behavior</span><br>
+<span class="p">$</span> stiva run plan.toml<br>
 <br>
-<span class="c"># 5. esegui davvero, col token uscito dall'ispezione</span><br>
-<span class="p">$</span> stiva esegui piano.toml --esegui --token 2319a599aefabc5a<br>
+<span class="c"># 5. run for real, with the token from the inspection</span><br>
+<span class="p">$</span> stiva run plan.toml --execute --token 2319a599aefabc5a<br>
 <br>
-<span class="c"># mesi dopo</span><br>
-<span class="p">$</span> stiva ritrova "campagna 2019"<br>
-<span class="p">$</span> stiva ripristina "grosso.zip"
+<span class="c"># months later</span><br>
+<span class="p">$</span> stiva find "2019 campaign"<br>
+<span class="p">$</span> stiva restore "big.zip"
 </div>
 
-<h2>Cosa aggiunge a rsync e rclone</h2>
-<p><code>rsync</code> e <code>rclone</code> copiano, verificano e cancellano la sorgente meglio di come lo farei io, e stiva non prova a rifarli. Quello che aggiunge sopra:</p>
-<ol class="punti">
-  <li><strong>Un piano dichiarativo</strong> che leggi e approvi prima che parta, col motivo scritto accanto a ogni voce.</li>
-  <li><strong>Una briciola leggibile</strong> lasciata dove stava il file: dice dove è finito, su quale disco, quanto pesa e perché.</li>
-  <li><strong>Un manifesto cumulativo</strong> con <code>ritrova</code> e <code>ripristina</code>, così lo spostamento resta reversibile anche fra un anno.</li>
-  <li><strong>Un preflight</strong> che conosce le trappole delle cartelle sincronizzate.</li>
-  <li><strong>Un cancello</strong>: briciola e manifesto si scrivono prima della rimozione, mai dopo.</li>
+<h2>What it adds to rsync and rclone</h2>
+<p><code>rsync</code> and <code>rclone</code> copy, verify and delete the source better than I would write it myself, and stiva does not try to redo them. What it adds on top:</p>
+<ol class="points">
+  <li><strong>A declarative plan</strong> that you read and approve before anything starts, with the reason written next to each item.</li>
+  <li><strong>A readable breadcrumb</strong> left where the file used to be, <code>&lt;name&gt;.MOVED.md</code> next to a file and <code>WHERE-DID-THE-FILES-GO.md</code> inside an emptied folder: it says where the file went, on which disk, how big it is and why it left.</li>
+  <li><strong>A cumulative manifest</strong> with <code>find</code> and <code>restore</code>, so the move stays reversible a year from now.</li>
+  <li><strong>A preflight</strong> that knows the traps of synced folders.</li>
+  <li><strong>A gate</strong>: breadcrumb and manifest are written before the removal, never after.</li>
 </ol>
 
-<h2>Le trappole che conosce</h2>
-<ul class="spoglia">
-  <li>I file di una cartella sincronizzata possono essere <strong>gusci solo-cloud</strong>: hanno la dimensione vera e zero blocchi allocati. Leggerli scatena un download. <code>ispeziona</code> ti dice quanti gigabyte devi scaricare prima di iniziare, e controlla che il disco locale li regga.</li>
-  <li>I <strong>documenti nativi</strong> del servizio (Google Docs e simili) sono puntatori senza contenuto e senza checksum. Non sono verificabili, quindi stiva si rifiuta di spostarli invece di spostarli male.</li>
-  <li><strong>Cancellare non libera quota</strong> finché il cestino non viene svuotato, e il cestino tiene tutto per trenta giorni. Te lo ricorda ogni volta.</li>
+<h2>The traps it knows</h2>
+<ul class="plain">
+  <li>Files in a synced folder can be <strong>cloud-only shells</strong>: they report the real size and zero allocated blocks. Reading them starts a download. <code>inspect</code> tells you how many gigabytes you have to pull down before you begin, and checks that the local disk can hold them.</li>
+  <li><strong>Google native files</strong> (<code>.gdoc</code>, <code>.gsheet</code>, <code>.gslides</code>) are pointers with no content and no checksum. They cannot be verified, so stiva refuses to move them instead of moving them badly.</li>
+  <li><strong>Deleting does not free quota</strong> until the trash is emptied, and the trash keeps everything for thirty days. It reminds you every time.</li>
 </ul>
 
-<h2>Il cancello, e perché riguarda gli agenti</h2>
-<p>Il token lo emette <code>ispeziona</code> ed è l'impronta del piano. Se il piano cambia dopo l'ispezione, il token non vale più e l'esecuzione si ferma.</p>
-<p>Serve a impedire che qualcuno modifichi il piano e cancelli nella stessa mossa. Vale per te alle due di notte, e vale per un agente che lavora al posto tuo: l'unica strada verso la cancellazione passa da un piano che hai letto. C'è un collaudo che simula proprio questo attacco.</p>
+<h2>The gate, and why it concerns agents</h2>
+<p>The token is issued by <code>inspect</code> and it is the fingerprint of the plan. If the plan changes after the inspection, the token is no longer valid and the run stops.</p>
+<p>It is there to stop someone from editing the plan and deleting in the same move. That holds for you at two in the morning, and it holds for an agent working in your place: the only road to deletion goes through a plan you have read.</p>
 
-<h2>Le sessioni di Claude Code seguono la cartella</h2>
-<p>Claude Code archivia la cronologia in una cartella il cui nome è il percorso di lavoro. Se sposti la cartella, quelle sessioni restano orfane: esistono ancora, ma non le apre più nessuno, perché nessuno tornerà mai al vecchio percorso.</p>
-<p>stiva se ne accorge da solo e le riaggancia:</p>
-<div class="terminale">
-<span class="p">$</span> stiva esegui piano.toml --esegui --token 2319a599aefabc5a<br>
-&nbsp;&nbsp;&nbsp;verificato (153 file, 7.59 GB), rimosso, traccia scritta<br>
-&nbsp;&nbsp;&nbsp;<span class="p">6 sessioni di Claude riagganciate, 4340 righe cwd riscritte</span>
+<h2>Claude Code sessions follow the folder</h2>
+<p>Claude Code stores its history in a folder whose name is the working path. If you move the folder, those sessions are left orphaned: they still exist, and nobody opens them again, because nobody will ever go back to the old path.</p>
+<p>stiva notices on its own and re-points them:</p>
+<div class="terminal">
+<span class="p">$</span> stiva run plan.toml --execute --token 2319a599aefabc5a<br>
+&nbsp;&nbsp;&nbsp;verified (153 files, 7.59 GB), removed, trace written<br>
+&nbsp;&nbsp;&nbsp;<span class="p">6 Claude sessions re-pointed, 4340 cwd lines rewritten</span>
 </div>
-<p>Riscrive <strong>solo</strong> il campo che Claude Code usa per riprendere. Il contenuto dei messaggi non si tocca, nemmeno quando cita il vecchio percorso: quella è cronologia, e riscriverla sarebbe falsificare cosa è successo. La cartella di sessioni vecchia resta al suo posto come rete.</p>
-<p>Funziona anche da sola, per spostamenti fatti a mano:</p>
-<div class="terminale">
-<span class="p">$</span> python3 claude_workspace.py --orfane<br>
-<span class="p">$</span> python3 claude_workspace.py /vecchio/percorso /nuovo/percorso --esegui
+<p>It rewrites <strong>only</strong> the <code>cwd</code> field, which is what Claude Code uses to resume. The content of the messages is left alone, even where it quotes the old path: that is history, and rewriting it would falsify what happened. The old session folder stays where it is, as a safety net.</p>
+<p>It also works on its own, for moves done by hand:</p>
+<div class="terminal">
+<span class="p">$</span> python3 claude_workspace.py --orphans<br>
+<span class="p">$</span> python3 claude_workspace.py /old/path /new/path --execute
 </div>
 
-<h2>Invarianti</h2>
-<p>Questi non si toccano. I collaudi esistono per difenderli.</p>
-<ul class="spoglia">
-  <li>Non si cancella niente prima che la verifica sia passata.</li>
-  <li>Se la verifica fallisce, l'originale resta e il comando esce diverso da zero.</li>
-  <li>La traccia si scrive prima della rimozione. Se muore a metà resti con una briciola, una voce di manifesto e l'originale ancora al suo posto, che è uno stato riconoscibile.</li>
-  <li>Rieseguire lo stesso piano non fa danni: quello che è già stato spostato si salta.</li>
-  <li>La copia in archivio non viene mai toccata da <code>ripristina</code>.</li>
+<h2>Invariants</h2>
+<p>These do not move. The tests exist to defend them.</p>
+<ul class="plain">
+  <li>Nothing is deleted before the verification has passed.</li>
+  <li>If the verification fails, the original stays and the command exits non-zero.</li>
+  <li>The trace is written before the removal. If it dies halfway you are left with a breadcrumb, a manifest entry and the original still in place, which is a state you can recognize.</li>
+  <li>Running the same plan again does no damage: whatever has already moved is skipped.</li>
+  <li>The copy in the archive is never touched by <code>restore</code>.</li>
 </ul>
 
-<h2>Quando non usarlo</h2>
-<div class="riquadro">
-  <h3>Se il tuo archivio può essere un bucket S3, usa froster</h3>
-  <p style="margin-bottom:0"><a href="https://github.com/dirkpetersen/froster">froster</a> fa copia, verifica, cancellazione condizionata, lascia un file che spiega dove sono finiti i dati e tiene un registro. È più maturo di questo progetto. stiva esiste perché froster archivia solo su object storage, e a me serviva una cartella su un disco esterno.</p>
+<h2>When not to use it</h2>
+<div class="box">
+  <h3>If your archive can be an S3 bucket, use froster</h3>
+  <p style="margin-bottom:0"><a href="https://github.com/dirkpetersen/froster">froster</a> does the copy, the verification, the conditional deletion, leaves a file explaining where the data went and keeps a register. It is more mature than this project. stiva exists because froster archives only to object storage, and I needed a folder on an external disk.</p>
 </div>
-<div class="riquadro">
-  <h3>Non è un backup</h3>
-  <p style="margin-bottom:0">stiva sposta, quindi dopo l'operazione il contenuto sta in un posto solo. Per il materiale insostituibile serve una seconda copia, e stiva non te la fa: te lo ricorda e basta.</p>
+<div class="box">
+  <h3>It is not a backup</h3>
+  <p style="margin-bottom:0">stiva moves files, so after the operation the content sits in one place only. Irreplaceable material needs a second copy, and stiva does not make it for you: it reminds you and nothing more.</p>
 </div>
 
-<h2>Altri strumenti guardati</h2>
+<h2>Other tools I looked at</h2>
 <table>
-  <tr><th>Strumento</th><th>Cosa copre</th><th>Perché non basta</th></tr>
-  <tr><td><a href="https://github.com/dirkpetersen/froster">froster</a></td><td>Quasi tutto, briciola compresa</td><td>Solo destinazioni S3</td></tr>
-  <tr><td><a href="https://github.com/ryanjdillon/ordne">ordne</a></td><td>Piano, approvazione, verifica blake3</td><td>Nessuna briciola, controllo spazio solo Linux</td></tr>
-  <tr><td>HuskHoard</td><td>Livelli di storage, verifica</td><td>Solo Linux, segnaposto per macchine e non per persone</td></tr>
-  <tr><td>Hedge, ShotPut e simili</td><td>Copia con verifica checksum</td><td>Non cancellano mai la sorgente, per cultura di mestiere</td></tr>
+  <tr><th>Tool</th><th>What it covers</th><th>Why it was not enough</th></tr>
+  <tr><td><a href="https://github.com/dirkpetersen/froster">froster</a></td><td>Almost everything, breadcrumb included</td><td>S3 destinations only</td></tr>
+  <tr><td><a href="https://github.com/ryanjdillon/ordne">ordne</a></td><td>Plan, approval, blake3 verification</td><td>No breadcrumb, space check on Linux only</td></tr>
+  <tr><td>HuskHoard</td><td>Storage tiers, verification</td><td>Linux only, placeholders written for machines in place of readable notes</td></tr>
+  <tr><td>Hedge, ShotPut and similar</td><td>Copy with checksum verification</td><td>They never delete the source, as a matter of trade culture</td></tr>
 </table>
 
 <footer>
-  <p>Un file, zero dipendenze, 18 collaudi. GPL-3.0.<br>
-  <a href="https://github.com/nerln/stiva">github.com/nerln/stiva</a></p>
+  <p><a href="https://github.com/nerln/stiva">github.com/nerln/stiva</a></p>
 </footer>
 
 </div>

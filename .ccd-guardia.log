@@ -1,0 +1,38 @@
+Fix the working paths in the Claude desktop app session registry.
+
+Why this exists next to claude_workspace.py: Claude Code keeps TWO registries.
+The CLI stores transcripts in ~/.claude/projects/<slugified-path>/. The desktop
+app keeps one JSON file per session under
+~/Library/Application Support/Claude/claude-code-sessions/**/local_*.json,
+holding `cwd` and `originCwd`. Fixing only the first changes nothing in the
+session list you see in the app: those keep pointing at nothing, and the app
+offers to archive them.
+
+Trap paid for in the field: while the app runs it rewrites its own files from
+memory and takes your corrections back. With --when-closed the script acts only
+once the app is closed, so the fix holds.
+
+Usage:
+    python3 ccd_paths.py --list
+    python3 ccd_paths.py <old> <new> [--execute] [--wait]
+    python3 ccd_paths.py --when-closed        # one pass, for the LaunchAgent
+
+Fix the working paths in the Claude desktop app session registry.
+
+Why this exists next to claude_workspace.py: Claude Code keeps TWO registries.
+The CLI stores transcripts in ~/.claude/projects/<slugified-path>/. The desktop
+app keeps one JSON file per session under
+~/Library/Application Support/Claude/claude-code-sessions/**/local_*.json,
+holding `cwd` and `originCwd`. Fixing only the first changes nothing in the
+session list you see in the app: those keep pointing at nothing, and the app
+offers to archive them.
+
+Trap paid for in the field: while the app runs it rewrites its own files from
+memory and takes your corrections back. With --when-closed the script acts only
+once the app is closed, so the fix holds.
+
+Usage:
+    python3 ccd_paths.py --list
+    python3 ccd_paths.py <old> <new> [--execute] [--wait]
+    python3 ccd_paths.py --when-closed        # one pass, for the LaunchAgent
+

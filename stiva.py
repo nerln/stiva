@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""stiva: toglie peso da una cartella sincronizzata senza perdere niente.
+"""stiva: move weight out of a cloud-synced folder without losing anything.
 
-Non e' un motore di copia e non e' un verificatore: quelli esistono e sono
-migliori di qualunque cosa scriverei. Questo aggiunge le cinque cose che
-nessuno strumento fa, misurate cercando lo stato dell'arte:
+This is not a copy engine and not a verifier. Those exist and are better than
+anything written here. What this adds are the five things no tool does, found
+by looking for prior art first:
 
-  1. un piano dichiarativo che leggi e approvi prima che parta
-  2. una briciola leggibile lasciata dove stava il file
-  3. un manifesto cumulativo con il motivo e su quale disco
-  4. un preflight che conosce le trappole delle cartelle sincronizzate
-  5. un cancello: la briciola e il manifesto si scrivono PRIMA della rimozione
+  1. a declarative plan you read and approve before anything runs
+  2. a readable breadcrumb left where the file used to be
+  3. a cumulative manifest holding the reason and the disk
+  4. a preflight that knows the traps of cloud-synced folders
+  5. a gate: the breadcrumb and the manifest are written BEFORE removal
 
-Zero dipendenze, solo libreria standard.
+Standard library only.
 """
 from __future__ import annotations
 
@@ -25,599 +25,614 @@ import time
 import tomllib
 from pathlib import Path
 
-VERSIONE = "0.1.0"
+VERSION = "0.2.0"
 
-STATO = Path(os.environ.get("STIVA_STATO", Path.home() / ".local/state/stiva"))
-MANIFESTO = STATO / "manifesto.jsonl"
+STATE = Path(os.environ.get("STIVA_STATE", os.environ.get("STIVA_STATO", Path.home() / ".local/state/stiva")))
+MANIFEST = STATE / "manifest.jsonl"
+MANIFEST_OLD = STATE / "manifesto.jsonl"  # written by 0.1.x, still read
 
-# I nativi Google sono puntatori: non hanno contenuto ne' checksum, spostarli
-# significa rompere il collegamento senza liberare un byte reale in locale.
-NATIVI_GOOGLE = {".gdoc", ".gsheet", ".gslides", ".gdraw", ".gform", ".gsite", ".gmap"}
-IGNORA = {".DS_Store", ".localized", "Icon\r"}
-NOME_BRICIOLA_CARTELLA = "DOVE-SONO-FINITI-I-FILE.md"
-SUFFISSO_BRICIOLA_FILE = ".SPOSTATO.md"
-
-
-# ---------------------------------------------------------------- utilita'
-
-def umano(byte: float) -> str:
-    for unita in ("B", "KB", "MB", "GB", "TB"):
-        if abs(byte) < 1024 or unita == "TB":
-            return f"{byte:.0f} {unita}" if unita in ("B", "KB") else f"{byte:.2f} {unita}"
-        byte /= 1024
-    return f"{byte:.2f} TB"
+# Native cloud documents are pointers: no content, no checksum. Moving them
+# breaks the link and frees nothing.
+CLOUD_NATIVE = {".gdoc", ".gsheet", ".gslides", ".gdraw", ".gform", ".gsite", ".gmap"}
+SKIP = {".DS_Store", ".localized", "Icon\r"}
+FOLDER_BREADCRUMB = "WHERE-DID-THE-FILES-GO.md"
+FILE_BREADCRUMB_SUFFIX = ".MOVED.md"
+# 0.1.x wrote Italian names. restore still recognises them.
+LEGACY_BREADCRUMBS = ("DOVE-SONO-FINITI-I-FILE.md", ".SPOSTATO.md")
 
 
-def interpreta_dimensione(testo: str) -> int:
-    testo = testo.strip().upper()
-    moltiplicatori = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
-    for suffisso in ("TB", "GB", "MB", "KB", "B"):
-        if testo.endswith(suffisso):
-            return int(float(testo[: -len(suffisso)]) * moltiplicatori[suffisso])
-    return int(testo)
+# ---------------------------------------------------------------- helpers
+
+def plural(n: int, word: str) -> str:
+    """"1 file" and "2 files": the example output on the site has to match."""
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
-def interpreta_eta(testo: str) -> float:
-    """'6m' sei mesi, '2a' due anni, '30g' trenta giorni. Torna secondi."""
-    testo = testo.strip().lower()
-    unita = {"g": 86400, "m": 86400 * 30, "a": 86400 * 365}
-    if testo and testo[-1] in unita:
-        return float(testo[:-1]) * unita[testo[-1]]
-    return float(testo) * 86400
+def human(size: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if abs(size) < 1024 or unit == "TB":
+            return f"{size:.0f} {unit}" if unit in ("B", "KB") else f"{size:.2f} {unit}"
+        size /= 1024
+    return f"{size:.2f} TB"
 
 
-def e_guscio(percorso: Path) -> bool:
-    """Vero se il file e' un segnaposto solo-cloud, non ancora scaricato.
+def parse_size(text: str) -> int:
+    text = text.strip().upper()
+    factor = {"B": 1, "KB": 1024, "MB": 1024**2, "GB": 1024**3, "TB": 1024**4}
+    for suffix in ("TB", "GB", "MB", "KB", "B"):
+        if text.endswith(suffix):
+            return int(float(text[: -len(suffix)]) * factor[suffix])
+    return int(text)
 
-    Verificato sul mount di Google Drive for Desktop su APFS: i file solo-cloud
-    dichiarano la dimensione logica vera e hanno zero blocchi allocati.
+
+def parse_age(text: str) -> float:
+    """'6m' six months, '2y' two years, '30d' thirty days. Returns seconds."""
+    text = text.strip().lower()
+    unit = {"d": 86400, "m": 86400 * 30, "y": 86400 * 365, "a": 86400 * 365}
+    if text and text[-1] in unit:
+        return float(text[:-1]) * unit[text[-1]]
+    return float(text) * 86400
+
+
+def is_placeholder(path: Path) -> bool:
+    """True when the file is a cloud-only placeholder, not downloaded yet.
+
+    Measured on a Google Drive for Desktop mount on APFS: cloud-only files
+    report their real logical size and zero allocated blocks.
     """
     try:
-        st = percorso.stat()
+        st = path.stat()
     except OSError:
         return False
     return st.st_size > 0 and getattr(st, "st_blocks", 1) == 0
 
 
-def misura(percorso: Path) -> tuple[int, int, int]:
-    """(numero file, byte totali, byte ancora da scaricare)."""
-    if percorso.is_file():
-        st = percorso.stat()
-        return 1, st.st_size, st.st_size if e_guscio(percorso) else 0
-    n = byte = da_scaricare = 0
-    for radice, _, files in os.walk(percorso):
+def measure(path: Path) -> tuple[int, int, int]:
+    """(file count, total bytes, bytes still to download)."""
+    if path.is_file():
+        st = path.stat()
+        return 1, st.st_size, st.st_size if is_placeholder(path) else 0
+    n = total = to_download = 0
+    for root, _, files in os.walk(path):
         for f in files:
-            if f in IGNORA:
+            if f in SKIP:
                 continue
-            p = Path(radice) / f
+            p = Path(root) / f
             try:
                 st = p.stat()
             except OSError:
                 continue
             n += 1
-            byte += st.st_size
-            if e_guscio(p):
-                da_scaricare += st.st_size
-    return n, byte, da_scaricare
+            total += st.st_size
+            if is_placeholder(p):
+                to_download += st.st_size
+    return n, total, to_download
 
 
-def sha256(percorso: Path, blocco: int = 1 << 20) -> str:
+def sha256(path: Path, block: int = 1 << 20) -> str:
     h = hashlib.sha256()
-    with open(percorso, "rb") as f:
-        while chunk := f.read(blocco):
+    with open(path, "rb") as f:
+        while chunk := f.read(block):
             h.update(chunk)
     return h.hexdigest()
 
 
-def spazio_libero(percorso: Path) -> int:
-    p = percorso
+def free_space(path: Path) -> int:
+    p = path
     while not p.exists() and p != p.parent:
         p = p.parent
     st = os.statvfs(p)
     return st.f_bavail * st.f_frsize
 
 
-# ---------------------------------------------------------------- piano
+# ---------------------------------------------------------------- plan
 
-def carica_piano(percorso: Path) -> dict:
-    with open(percorso, "rb") as f:
-        piano = tomllib.load(f)
-    for chiave in ("sorgente", "archivio", "voce"):
-        if chiave not in piano:
-            raise SystemExit(f"piano non valido: manca '{chiave}'")
-    if "radice" not in piano["archivio"]:
-        raise SystemExit("piano non valido: manca archivio.radice")
-    return piano
+def load_plan(path: Path) -> dict:
+    with open(path, "rb") as f:
+        plan = tomllib.load(f)
+    for key in ("source", "archive", "item"):
+        if key not in plan:
+            raise SystemExit(f"invalid plan: missing '{key}'")
+    if "root" not in plan["archive"]:
+        raise SystemExit("invalid plan: missing archive.root")
+    return plan
 
 
-def impronta(piano: dict) -> str:
-    """Identifica il piano. Se cambia, il token dell'ispezione non vale piu'."""
-    canonico = json.dumps(
+def fingerprint(plan: dict) -> str:
+    """Identifies the plan. Change it and the inspection token stops matching."""
+    canonical = json.dumps(
         {
-            "sorgente": piano["sorgente"],
-            "archivio": piano["archivio"]["radice"],
-            "voci": sorted((v["percorso"], v.get("motivo", "")) for v in piano["voce"]),
+            "source": plan["source"],
+            "archive": plan["archive"]["root"],
+            "items": sorted((i["path"], i.get("reason", "")) for i in plan["item"]),
         },
         sort_keys=True,
         ensure_ascii=False,
     )
-    return hashlib.sha256(canonico.encode()).hexdigest()[:16]
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
-def comando_piano(args) -> int:
-    sorgente = Path(args.sorgente).expanduser().resolve()
-    soglia = interpreta_dimensione(args.min)
-    eta = interpreta_eta(args.piu_vecchio_di) if args.piu_vecchio_di else None
-    adesso = time.time()
+def cmd_plan(args) -> int:
+    source = Path(args.source).expanduser().resolve()
+    threshold = parse_size(args.min)
+    age = parse_age(args.older_than) if args.older_than else None
+    now = time.time()
 
-    candidati = []
-    for radice, cartelle, files in os.walk(sorgente):
-        cartelle[:] = [c for c in cartelle if not c.startswith(".")]
+    candidates = []
+    for root, dirs, files in os.walk(source):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
         for f in files:
-            if f in IGNORA or Path(f).suffix in NATIVI_GOOGLE:
+            if f in SKIP or Path(f).suffix in CLOUD_NATIVE:
                 continue
-            p = Path(radice) / f
+            p = Path(root) / f
             try:
                 st = p.stat()
             except OSError:
                 continue
-            if st.st_size < soglia:
+            if st.st_size < threshold:
                 continue
-            if eta and (adesso - st.st_mtime) < eta:
+            if age and (now - st.st_mtime) < age:
                 continue
-            candidati.append((st.st_size, st.st_mtime, p))
+            candidates.append((st.st_size, st.st_mtime, p))
 
-    candidati.sort(reverse=True)
-    righe = [
-        f"# piano generato da stiva {VERSIONE} il {time.strftime('%d/%m/%Y')}",
-        "# Leggi, cancella le voci che vuoi tenere, poi: stiva ispeziona <questo file>",
+    candidates.sort(reverse=True)
+    label = Path(args.archive).parts[2] if len(Path(args.archive).parts) > 2 else "archive"
+    lines = [
+        f"# plan written by stiva {VERSION} on {time.strftime('%Y-%m-%d')}",
+        "# Read it, delete the entries you want to keep, then: stiva inspect <this file>",
         "",
-        "versione = 1",
-        f'sorgente = "{sorgente}"',
+        "version = 1",
+        f'source = "{source}"',
         "",
-        "[archivio]",
-        f'radice = "{args.archivio}"',
-        f'etichetta = "{Path(args.archivio).parts[2] if len(Path(args.archivio).parts) > 2 else "archivio"}"',
+        "[archive]",
+        f'root = "{args.archive}"',
+        f'label = "{label}"',
         "",
-        "[predefiniti]",
-        f'verifica = "{args.verifica}"',
-        "briciole = true",
+        "[defaults]",
+        f'verify = "{args.verify}"',
+        "breadcrumbs = true",
         "",
     ]
-    totale = 0
-    for dimensione, mtime, p in candidati:
-        rel = p.relative_to(sorgente)
-        totale += dimensione
-        righe += [
-            "[[voce]]",
-            f'percorso = "{rel}"',
-            f'motivo = ""  # {umano(dimensione)}, ultima modifica {time.strftime("%m/%Y", time.localtime(mtime))}',
+    total = 0
+    for size, mtime, p in candidates:
+        rel = p.relative_to(source)
+        total += size
+        lines += [
+            "[[item]]",
+            f'path = "{rel}"',
+            f'reason = ""  # {human(size)}, last changed {time.strftime("%Y-%m", time.localtime(mtime))}',
             "",
         ]
 
-    Path(args.uscita).write_text("\n".join(righe), encoding="utf-8")
-    print(f"  {len(candidati)} voci, {umano(totale)} in totale")
-    print(f"  scritto in {args.uscita}")
-    print("  scrivi i motivi, togli quello che vuoi tenere, poi: stiva ispeziona " + args.uscita)
+    Path(args.output).write_text("\n".join(lines), encoding="utf-8")
+    print(f"  {len(candidates)} items, {human(total)} in total")
+    print(f"  written to {args.output}")
+    print("  write the reasons, drop what you want to keep, then: stiva inspect " + args.output)
     return 0
 
 
-# ---------------------------------------------------------------- ispeziona
+# ---------------------------------------------------------------- inspect
 
-def comando_ispeziona(args) -> int:
-    piano = carica_piano(Path(args.piano))
-    sorgente = Path(piano["sorgente"])
-    archivio = Path(piano["archivio"]["radice"])
+def cmd_inspect(args) -> int:
+    plan = load_plan(Path(args.plan))
+    source = Path(plan["source"])
+    archive = Path(plan["archive"]["root"])
 
-    print(f"  sorgente:  {sorgente}")
-    print(f"  archivio:  {archivio}")
+    print(f"  source:   {source}")
+    print(f"  archive:  {archive}")
     print()
 
-    totale = da_scaricare = 0
-    problemi: list[str] = []
-    avvisi: list[str] = []
-    voci_ok = 0
+    total = to_download = 0
+    problems: list[str] = []
+    warnings: list[str] = []
+    usable = 0
 
-    for voce in piano["voce"]:
-        p = sorgente / voce["percorso"]
+    for item in plan["item"]:
+        p = source / item["path"]
         if not p.exists():
-            problemi.append(f"non esiste: {voce['percorso']}")
+            problems.append(f"does not exist: {item['path']}")
             continue
-        if p.suffix in NATIVI_GOOGLE:
-            problemi.append(
-                f"nativo Google, niente contenuto da verificare: {voce['percorso']}"
-            )
+        if p.suffix in CLOUD_NATIVE:
+            problems.append(f"cloud-native file, nothing to verify: {item['path']}")
             continue
-        if not voce.get("motivo"):
-            avvisi.append(f"senza motivo: {voce['percorso']}")
-        n, byte, gusci = misura(p)
-        totale += byte
-        da_scaricare += gusci
-        voci_ok += 1
-        print(f"  {umano(byte):>10}  {n:>5} file  {voce['percorso']}"
-              + (f"   [{umano(gusci)} da scaricare]" if gusci else ""))
+        if not item.get("reason"):
+            warnings.append(f"no reason given: {item['path']}")
+        n, size, placeholders = measure(p)
+        total += size
+        to_download += placeholders
+        usable += 1
+        print(f"  {human(size):>10}  {plural(n, 'file'):>7}  {item['path']}"
+              + (f"   [{human(placeholders)} to download]" if placeholders else ""))
 
     print()
-    print(f"  voci utilizzabili: {voci_ok}")
-    print(f"  peso totale:       {umano(totale)}")
-    if da_scaricare:
-        print(f"  da scaricare dal cloud prima di copiare: {umano(da_scaricare)}")
+    print(f"  usable items: {usable}")
+    print(f"  total size:   {human(total)}")
+    if to_download:
+        print(f"  to download from the cloud before copying: {human(to_download)}")
 
-    if not archivio.exists() and not archivio.parent.exists():
-        problemi.append(f"la destinazione non e' raggiungibile: {archivio}. Disco collegato?")
+    if not archive.exists() and not archive.parent.exists():
+        problems.append(f"archive is unreachable: {archive}. Is the disk connected?")
     else:
-        libero = spazio_libero(archivio)
-        print(f"  spazio sulla destinazione: {umano(libero)}")
-        if libero < totale * 1.05:
-            problemi.append(
-                f"spazio insufficiente: servono {umano(totale)}, liberi {umano(libero)}"
+        free = free_space(archive)
+        print(f"  free space on the archive: {human(free)}")
+        if free < total * 1.05:
+            problems.append(f"not enough room: {human(total)} needed, {human(free)} free")
+
+    if to_download:
+        local_free = free_space(source)
+        if local_free < to_download * 1.1:
+            warnings.append(
+                f"downloading the placeholders can fill the local disk: "
+                f"{human(to_download)} to fetch, {human(local_free)} free"
             )
 
-    if da_scaricare:
-        libero_locale = spazio_libero(sorgente)
-        if libero_locale < da_scaricare * 1.1:
-            avvisi.append(
-                f"il download dei gusci puo' riempire il disco locale: "
-                f"{umano(da_scaricare)} da scaricare, {umano(libero_locale)} liberi"
-            )
-
-    for a in avvisi:
-        print(f"  avviso:  {a}")
-    for p_ in problemi:
-        print(f"  PROBLEMA: {p_}")
+    for w in warnings:
+        print(f"  warning:  {w}")
+    for p_ in problems:
+        print(f"  PROBLEM: {p_}")
 
     print()
-    print("  Ricorda: cancellare da un servizio sincronizzato non libera quota finche'")
-    print("  il cestino non viene svuotato a mano. Il cestino tiene tutto per 30 giorni.")
+    print("  Deleting from a synced service does not free quota until the trash is")
+    print("  emptied by hand. The trash holds everything for 30 days.")
 
-    if problemi:
-        print("\n  Risolvi i problemi e ripeti l'ispezione. Nessun token emesso.")
+    if problems:
+        print("\n  Fix the problems and inspect again. No token issued.")
         return 1
 
-    token = impronta(piano)
-    print(f"\n  ispezione superata. Token: {token}")
-    print(f"  esegui con:  stiva esegui {args.piano} --esegui --token {token}")
+    token = fingerprint(plan)
+    print(f"\n  inspection passed. Token: {token}")
+    print(f"  run it with:  stiva run {args.plan} --execute --token {token}")
     return 0
 
 
-# ---------------------------------------------------------------- esegui
+# ---------------------------------------------------------------- run
 
-def scrivi_briciola(originale: Path, destinazione: Path, voce: dict, piano: dict,
-                    n: int, byte: int) -> Path:
-    etichetta = piano["archivio"].get("etichetta", "archivio")
-    testo = [
-        f"# {originale.name} non e' piu' qui",
+def write_breadcrumb(original: Path, destination: Path, item: dict, plan: dict,
+                     n: int, size: int) -> Path:
+    label = plan["archive"].get("label", "archive")
+    text = [
+        f"# {original.name} is not here anymore",
         "",
-        f"Spostato il {time.strftime('%d/%m/%Y alle %H:%M')} da stiva {VERSIONE}.",
+        f"Moved on {time.strftime('%Y-%m-%d at %H:%M')} by stiva {VERSION}.",
         "",
-        f"- **Dove sta adesso:** `{destinazione}`",
-        f"- **Disco:** {etichetta}",
-        f"- **Contenuto:** {n} file, {umano(byte)}",
+        f"- **Where it is now:** `{destination}`",
+        f"- **Disk:** {label}",
+        f"- **Contents:** {plural(n, 'file')}, {human(size)}",
     ]
-    if voce.get("motivo"):
-        testo.append(f"- **Perche':** {voce['motivo']}")
-    testo += [
+    if item.get("reason"):
+        text.append(f"- **Why:** {item['reason']}")
+    text += [
         "",
-        "Il contenuto non e' stato modificato. Ricollegando il disco lo trovi al percorso qui sopra.",
+        "The content was not modified. Reconnect the disk and you find it at the path above.",
         "",
-        f"Per rimetterlo dov'era:  `stiva ripristina \"{originale.name}\"`",
+        f"To put it back:  `stiva restore \"{original.name}\"`",
         "",
-        "_Questa nota e' una copia di cortesia. Il registro vero sta nel manifesto di stiva._",
+        "_This note is a convenience copy. The real record is the stiva manifest._",
     ]
-    if originale.is_dir() or not originale.exists():
-        originale.mkdir(parents=True, exist_ok=True)
-        percorso = originale / NOME_BRICIOLA_CARTELLA
+    if original.is_dir() or not original.exists():
+        original.mkdir(parents=True, exist_ok=True)
+        path = original / FOLDER_BREADCRUMB
     else:
-        percorso = originale.with_name(originale.name + SUFFISSO_BRICIOLA_FILE)
-    percorso.write_text("\n".join(testo), encoding="utf-8")
-    return percorso
+        path = original.with_name(original.name + FILE_BREADCRUMB_SUFFIX)
+    path.write_text("\n".join(text), encoding="utf-8")
+    return path
 
 
-def _segui_sessioni(vecchio: str, nuovo: str) -> str:
-    """Riaggancia le sessioni di Claude Code alla nuova posizione.
+def record(entry: dict) -> None:
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(MANIFEST, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
 
-    Sta in un modulo a parte perche' e' l'unico pezzo che conosce come Claude
-    Code archivia le cose. Se il modulo non c'e', stiva funziona lo stesso.
-    L'import passa da realpath: stiva di solito viene invocato da un symlink
-    in ~/.local/bin, e senza questo la cartella del modulo non sarebbe nel path.
+
+def already_moved(relative: str, source: str) -> bool:
+    for entry in read_manifest():
+        if (entry.get("path") == relative
+                and entry.get("source") == source
+                and entry.get("action") == "moved"):
+            return True
+    return False
+
+
+def verified_copy(source: Path, destination: Path, mode: str) -> tuple[bool, str]:
+    """Copy then verify. Returns (ok, detail)."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_dir():
+        shutil.copytree(source, destination, dirs_exist_ok=True, symlinks=True)
+    else:
+        shutil.copy2(source, destination)
+
+    n_s, b_s, _ = measure(source)
+    n_d, b_d, _ = measure(destination)
+    if n_s != n_d or b_s != b_d:
+        return False, f"count or bytes differ: {n_s}/{n_d} files, {b_s}/{b_d} bytes"
+
+    if mode == "sha256" and source.is_file():
+        if sha256(source) != sha256(destination):
+            return False, "sha256 mismatch"
+    return True, f"{plural(n_d, 'file')}, {human(b_d)}"
+
+
+def _follow_sessions(old: str, new: str) -> str:
+    """Point Claude Code sessions at the new location.
+
+    Kept in a separate module because it is the only part that knows how
+    Claude Code stores things. stiva works without it. The import goes
+    through realpath: stiva is usually invoked through a symlink in
+    ~/.local/bin, and without this the module directory is not on the path.
     """
     sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
     try:
         import claude_workspace
     except ImportError:
         return ""
-    esito = claude_workspace.migra(vecchio, nuovo, applica=True)
-    if not esito["sessioni"]:
+    result = claude_workspace.migrate(old, new, apply=True)
+    if not result["sessions"]:
         return ""
-    pezzi = [f"{esito['sessioni']} sessioni di Claude riagganciate"]
-    if esito["righe_cwd"]:
-        pezzi.append(f"{esito['righe_cwd']} righe cwd riscritte")
-    if esito["config"]:
-        pezzi.append("chiave aggiornata in ~/.claude.json")
-    return ", ".join(pezzi)
+    parts = [f"{result['sessions']} Claude sessions re-pointed"]
+    if result["cwd_lines"]:
+        parts.append(f"{result['cwd_lines']} cwd lines rewritten")
+    if result["config"]:
+        parts.append("key updated in ~/.claude.json")
+    return ", ".join(parts)
 
 
-def annota(record: dict) -> None:
-    STATO.mkdir(parents=True, exist_ok=True)
-    with open(MANIFESTO, "a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        f.flush()
-        os.fsync(f.fileno())
+def cmd_run(args) -> int:
+    plan = load_plan(Path(args.plan))
+    source = Path(plan["source"])
+    archive = Path(plan["archive"]["root"])
+    mode = plan.get("defaults", {}).get("verify", "size")
+    breadcrumbs = plan.get("defaults", {}).get("breadcrumbs", True)
 
-
-def gia_spostato(percorso_relativo: str, sorgente: str) -> bool:
-    if not MANIFESTO.exists():
-        return False
-    with open(MANIFESTO, encoding="utf-8") as f:
-        for riga in f:
-            try:
-                r = json.loads(riga)
-            except json.JSONDecodeError:
-                continue
-            if (r.get("percorso") == percorso_relativo
-                    and r.get("sorgente") == sorgente
-                    and r.get("azione") == "spostato"):
-                return True
-    return False
-
-
-def copia_verificata(sorgente: Path, destinazione: Path, modo: str) -> tuple[bool, str]:
-    """Copia e verifica. Torna (esito, dettaglio)."""
-    destinazione.parent.mkdir(parents=True, exist_ok=True)
-    if sorgente.is_dir():
-        shutil.copytree(sorgente, destinazione, dirs_exist_ok=True, symlinks=True)
-    else:
-        shutil.copy2(sorgente, destinazione)
-
-    n_s, b_s, _ = misura(sorgente)
-    n_d, b_d, _ = misura(destinazione)
-    if n_s != n_d or b_s != b_d:
-        return False, f"conteggio o byte non coincidono: {n_s}/{n_d} file, {b_s}/{b_d} byte"
-
-    if modo == "sha256" and sorgente.is_file():
-        if sha256(sorgente) != sha256(destinazione):
-            return False, "sha256 diverso"
-    return True, f"{n_d} file, {umano(b_d)}"
-
-
-def comando_esegui(args) -> int:
-    piano = carica_piano(Path(args.piano))
-    sorgente = Path(piano["sorgente"])
-    archivio = Path(piano["archivio"]["radice"])
-    modo = piano.get("predefiniti", {}).get("verifica", "dimensione")
-    briciole = piano.get("predefiniti", {}).get("briciole", True)
-
-    if args.esegui:
-        atteso = impronta(piano)
-        if args.token != atteso:
-            print(f"  Token non valido. Atteso {atteso}, ricevuto {args.token or 'niente'}.")
-            print("  Il piano e' cambiato dopo l'ispezione, oppure il token non viene da li'.")
-            print(f"  Rifai:  stiva ispeziona {args.piano}")
+    if args.execute:
+        expected = fingerprint(plan)
+        if args.token != expected:
+            print(f"  Invalid token. Expected {expected}, got {args.token or 'nothing'}.")
+            print("  The plan changed after the inspection, or the token came from elsewhere.")
+            print(f"  Run again:  stiva inspect {args.plan}")
             return 2
     else:
-        print("  PROVA: non tocco niente. Aggiungi --esegui con il token per procedere.\n")
+        print("  DRY RUN: nothing is touched. Add --execute with the token to proceed.\n")
 
-    spostati = saltati = falliti = 0
-    liberati = 0
+    moved = skipped = failed = 0
+    freed = 0
 
-    for voce in piano["voce"]:
-        rel = voce["percorso"]
-        orig = sorgente / rel
-        dest = archivio / rel
+    for item in plan["item"]:
+        rel = item["path"]
+        original = source / rel
+        destination = archive / rel
 
-        if gia_spostato(rel, str(sorgente)):
-            print(f"  gia' fatto, salto: {rel}")
-            saltati += 1
+        if already_moved(rel, str(source)):
+            print(f"  already done, skipping: {rel}")
+            skipped += 1
             continue
-        if not orig.exists():
-            print(f"  assente, salto: {rel}")
-            saltati += 1
-            continue
-
-        n, byte, gusci = misura(orig)
-        if not args.esegui:
-            print(f"  copierei {umano(byte)} ({n} file): {rel}")
-            print(f"     verso {dest}")
-            if gusci:
-                print(f"     scaricando prima {umano(gusci)} dal cloud")
+        if not original.exists():
+            print(f"  missing, skipping: {rel}")
+            skipped += 1
             continue
 
-        print(f"  {rel}: copio {umano(byte)} ...")
-        ok, dettaglio = copia_verificata(orig, dest, modo)
+        n, size, placeholders = measure(original)
+        if not args.execute:
+            print(f"  would copy {human(size)} ({plural(n, 'file')}): {rel}")
+            print(f"     to {destination}")
+            if placeholders:
+                print(f"     downloading {human(placeholders)} from the cloud first")
+            continue
+
+        print(f"  {rel}: copying {human(size)} ...")
+        ok, detail = verified_copy(original, destination, mode)
         if not ok:
-            print(f"     VERIFICA FALLITA ({dettaglio}). Originale intatto.")
-            falliti += 1
+            print(f"     VERIFICATION FAILED ({detail}). Original untouched.")
+            failed += 1
             continue
 
-        # Il cancello: prima la traccia, poi la rimozione. Mai il contrario.
-        record = {
-            "azione": "spostato",
-            "quando": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "sorgente": str(sorgente),
-            "percorso": rel,
-            "destinazione": str(dest),
-            "disco": piano["archivio"].get("etichetta", ""),
-            "file": n,
-            "byte": byte,
-            "verifica": modo,
-            "motivo": voce.get("motivo", ""),
+        # The gate: the trace first, the removal after. Never the other way round.
+        entry = {
+            "action": "moved",
+            "when": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "source": str(source),
+            "path": rel,
+            "destination": str(destination),
+            "disk": plan["archive"].get("label", ""),
+            "files": n,
+            "bytes": size,
+            "verify": mode,
+            "reason": item.get("reason", ""),
         }
-        annota(record)
-        if briciole:
-            if orig.is_dir():
-                shutil.rmtree(orig)
-                scrivi_briciola(orig, dest, voce, piano, n, byte)
+        record(entry)
+        if breadcrumbs:
+            if original.is_dir():
+                shutil.rmtree(original)
+                write_breadcrumb(original, destination, item, plan, n, size)
             else:
-                scrivi_briciola(orig, dest, voce, piano, n, byte)
-                orig.unlink()
+                write_breadcrumb(original, destination, item, plan, n, size)
+                original.unlink()
         else:
-            shutil.rmtree(orig) if orig.is_dir() else orig.unlink()
+            shutil.rmtree(original) if original.is_dir() else original.unlink()
 
-        print(f"     verificato ({dettaglio}), rimosso, traccia scritta")
+        print(f"     verified ({detail}), removed, trace written")
 
-        # Le sessioni di Claude Code sono archiviate per percorso di lavoro:
-        # se la cartella si sposta, restano orfane. Le facciamo seguire.
-        if piano.get("predefiniti", {}).get("sessioni_claude", True) and dest.is_dir():
+        # Claude Code stores session history per working directory. When the
+        # directory moves, that history is orphaned. Take it along.
+        if plan.get("defaults", {}).get("claude_sessions", True) and destination.is_dir():
             try:
-                esito_sessioni = _segui_sessioni(str(orig), str(dest))
-                if esito_sessioni:
-                    print(f"     {esito_sessioni}")
-            except Exception as e:  # non deve mai far fallire uno spostamento riuscito
-                print(f"     sessioni di Claude non spostate ({e})")
+                sessions = _follow_sessions(str(original), str(destination))
+                if sessions:
+                    print(f"     {sessions}")
+            except Exception as e:  # never fail a move that already succeeded
+                print(f"     Claude sessions not moved ({e})")
 
-        spostati += 1
-        liberati += byte
+        moved += 1
+        freed += size
 
     print()
-    if args.esegui:
-        print(f"  spostati {spostati}, saltati {saltati}, falliti {falliti}")
-        print(f"  liberati {umano(liberati)}")
-        print("  Lo spazio compare davvero solo dopo aver svuotato il cestino del servizio.")
-    return 1 if falliti else 0
+    if args.execute:
+        print(f"  moved {moved}, skipped {skipped}, failed {failed}")
+        print(f"  freed {human(freed)}")
+        print("  The space shows up only after the service trash is emptied.")
+    return 1 if failed else 0
 
 
-# ---------------------------------------------------------------- lettura
+# ---------------------------------------------------------------- reading
 
-def leggi_manifesto() -> list[dict]:
-    if not MANIFESTO.exists():
-        return []
-    voci = []
-    with open(MANIFESTO, encoding="utf-8") as f:
-        for riga in f:
-            try:
-                voci.append(json.loads(riga))
-            except json.JSONDecodeError:
-                continue
-    return voci
+def read_manifest() -> list[dict]:
+    entries: list[dict] = []
+    for path, italian in ((MANIFEST, False), (MANIFEST_OLD, True)):
+        if not path.exists():
+            continue
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if italian:  # 0.1.x wrote Italian field names
+                    e = {
+                        "action": "moved" if e.get("azione") == "spostato" else e.get("azione", ""),
+                        "when": e.get("quando", ""),
+                        "source": e.get("sorgente", ""),
+                        "path": e.get("percorso", ""),
+                        "destination": e.get("destinazione", ""),
+                        "disk": e.get("disco", ""),
+                        "files": e.get("file", 0),
+                        "bytes": e.get("byte", 0),
+                        "verify": e.get("verifica", "size"),
+                        "reason": e.get("motivo", ""),
+                    }
+                entries.append(e)
+    return entries
 
 
-def comando_stato(args) -> int:
-    voci = [v for v in leggi_manifesto() if v.get("azione") == "spostato"]
-    if not voci:
-        print("  niente di spostato finora")
+def cmd_status(args) -> int:
+    entries = [e for e in read_manifest() if e.get("action") == "moved"]
+    if not entries:
+        print("  nothing moved so far")
         return 0
-    per_disco: dict[str, list[dict]] = {}
-    for v in voci:
-        per_disco.setdefault(v.get("disco") or "senza etichetta", []).append(v)
-    totale = sum(v["byte"] for v in voci)
-    print(f"  {len(voci)} spostamenti, {umano(totale)} tolti dalla sorgente\n")
-    for disco, elenco in per_disco.items():
-        print(f"  disco {disco}: {len(elenco)} voci, {umano(sum(v['byte'] for v in elenco))}")
-        for v in sorted(elenco, key=lambda x: -x["byte"])[:10]:
-            print(f"     {umano(v['byte']):>10}  {v['percorso']}")
+    by_disk: dict[str, list[dict]] = {}
+    for e in entries:
+        by_disk.setdefault(e.get("disk") or "unlabelled", []).append(e)
+    total = sum(e["bytes"] for e in entries)
+    print(f"  {len(entries)} moves, {human(total)} taken out of the source\n")
+    for disk, group in by_disk.items():
+        print(f"  disk {disk}: {len(group)} items, {human(sum(e['bytes'] for e in group))}")
+        for e in sorted(group, key=lambda x: -x["bytes"])[:10]:
+            print(f"     {human(e['bytes']):>10}  {e['path']}")
     return 0
 
 
-def comando_ritrova(args) -> int:
-    ago = args.pezzo.lower()
-    trovati = [
-        v for v in leggi_manifesto()
-        if v.get("azione") == "spostato"
-        and (ago in v["percorso"].lower() or ago in v.get("motivo", "").lower())
+def cmd_find(args) -> int:
+    needle = args.needle.lower()
+    hits = [
+        e for e in read_manifest()
+        if e.get("action") == "moved"
+        and (needle in e["path"].lower() or needle in e.get("reason", "").lower())
     ]
-    if not trovati:
-        print(f"  niente che somigli a '{args.pezzo}'")
+    if not hits:
+        print(f"  nothing matching '{args.needle}'")
         return 1
-    for v in trovati:
-        print(f"  {v['percorso']}")
-        print(f"     sta in:  {v['destinazione']}")
-        print(f"     disco:   {v.get('disco') or 'senza etichetta'}")
-        print(f"     spostato il {v['quando'][:10]}, {umano(v['byte'])}, {v['file']} file")
-        if v.get("motivo"):
-            print(f"     motivo:  {v['motivo']}")
-        raggiungibile = Path(v["destinazione"]).exists()
-        print(f"     {'raggiungibile adesso' if raggiungibile else 'disco non collegato'}")
+    for e in hits:
+        print(f"  {e['path']}")
+        print(f"     lives in: {e['destination']}")
+        print(f"     disk:     {e.get('disk') or 'unlabelled'}")
+        print(f"     moved on {e['when'][:10]}, {human(e['bytes'])}, {plural(e['files'], 'file')}")
+        if e.get("reason"):
+            print(f"     reason:   {e['reason']}")
+        print(f"     {'reachable now' if Path(e['destination']).exists() else 'disk not connected'}")
         print()
     return 0
 
 
-def comando_ripristina(args) -> int:
-    trovati = [
-        v for v in leggi_manifesto()
-        if v.get("azione") == "spostato" and args.pezzo.lower() in v["percorso"].lower()
+def cmd_restore(args) -> int:
+    hits = [
+        e for e in read_manifest()
+        if e.get("action") == "moved" and args.needle.lower() in e["path"].lower()
     ]
-    if not trovati:
-        print(f"  niente che somigli a '{args.pezzo}'")
+    if not hits:
+        print(f"  nothing matching '{args.needle}'")
         return 1
-    if len(trovati) > 1:
-        print("  piu' di una corrispondenza, sii piu' preciso:")
-        for v in trovati:
-            print(f"     {v['percorso']}")
+    if len(hits) > 1:
+        print("  more than one match, be more specific:")
+        for e in hits:
+            print(f"     {e['path']}")
         return 1
 
-    v = trovati[0]
-    dest = Path(v["destinazione"])
-    orig = Path(v["sorgente"]) / v["percorso"]
-    if not dest.exists():
-        print(f"  la copia non e' raggiungibile: {dest}")
-        print("  collega il disco e riprova.")
+    e = hits[0]
+    destination = Path(e["destination"])
+    original = Path(e["source"]) / e["path"]
+    if not destination.exists():
+        print(f"  the copy is not reachable: {destination}")
+        print("  connect the disk and try again.")
         return 1
-    if orig.exists():
-        # una cartella che contiene solo la briciola non conta come occupata
-        residuo = [x for x in orig.iterdir() if x.name != NOME_BRICIOLA_CARTELLA] \
-            if orig.is_dir() else [orig]
-        if residuo:
-            print(f"  al posto originale c'e' gia' qualcosa: {orig}")
+    if original.exists():
+        # a folder holding only the breadcrumb does not count as occupied
+        leftovers = [x for x in original.iterdir()
+                     if x.name != FOLDER_BREADCRUMB and x.name not in LEGACY_BREADCRUMBS] \
+            if original.is_dir() else [original]
+        if leftovers:
+            print(f"  something is already in the original place: {original}")
             return 1
 
-    print(f"  riporto {v['percorso']} ...")
-    ok, dettaglio = copia_verificata(dest, orig, v.get("verifica", "dimensione"))
+    print(f"  putting {e['path']} back ...")
+    ok, detail = verified_copy(destination, original, e.get("verify", "size"))
     if not ok:
-        print(f"  VERIFICA FALLITA ({dettaglio}). La copia in archivio resta intatta.")
+        print(f"  VERIFICATION FAILED ({detail}). The archived copy is untouched.")
         return 1
 
-    for briciola in (orig.with_name(orig.name + SUFFISSO_BRICIOLA_FILE),
-                     orig / NOME_BRICIOLA_CARTELLA):
-        if briciola.exists():
-            briciola.unlink()
-    annota({**v, "azione": "ripristinato", "quando": time.strftime("%Y-%m-%dT%H:%M:%S")})
-    print(f"  rimesso a posto ({dettaglio}). La copia in archivio non e' stata toccata.")
+    for breadcrumb in (original.with_name(original.name + FILE_BREADCRUMB_SUFFIX),
+                       original / FOLDER_BREADCRUMB,
+                       original.with_name(original.name + ".SPOSTATO.md"),
+                       original / "DOVE-SONO-FINITI-I-FILE.md"):
+        if breadcrumb.exists():
+            breadcrumb.unlink()
+    record({**e, "action": "restored", "when": time.strftime("%Y-%m-%dT%H:%M:%S")})
+    print(f"  back in place ({detail}). The archived copy was not touched.")
     return 0
 
 
-# ---------------------------------------------------------------- ingresso
+# ---------------------------------------------------------------- entry
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(
         prog="stiva",
-        description="Toglie peso da una cartella sincronizzata senza perdere niente.",
+        description="Move weight out of a cloud-synced folder without losing anything.",
     )
-    p.add_argument("--versione", action="version", version=f"stiva {VERSIONE}")
-    sub = p.add_subparsers(dest="comando", required=True)
+    p.add_argument("--version", action="version", version=f"stiva {VERSION}")
+    sub = p.add_subparsers(dest="command", required=True)
 
-    sp = sub.add_parser("piano", help="proponi un piano guardando cosa pesa")
-    sp.add_argument("sorgente")
-    sp.add_argument("--archivio", required=True, help="cartella di destinazione")
+    sp = sub.add_parser("plan", help="propose a plan by looking at what is heavy")
+    sp.add_argument("source")
+    sp.add_argument("--archive", required=True, help="destination folder")
     sp.add_argument("--min", default="100MB")
-    sp.add_argument("--piu-vecchio-di", dest="piu_vecchio_di", default=None,
-                    help="per esempio 6m, 2a, 90g")
-    sp.add_argument("--verifica", default="dimensione", choices=["dimensione", "sha256"])
-    sp.add_argument("-o", "--uscita", default="piano.toml")
-    sp.set_defaults(funzione=comando_piano)
+    sp.add_argument("--older-than", dest="older_than", default=None,
+                    help="for example 6m, 2y, 90d")
+    sp.add_argument("--verify", default="size", choices=["size", "sha256"])
+    sp.add_argument("-o", "--output", default="plan.toml")
+    sp.set_defaults(func=cmd_plan)
 
-    si = sub.add_parser("ispeziona", help="preflight, non tocca niente, emette il token")
-    si.add_argument("piano")
-    si.set_defaults(funzione=comando_ispeziona)
+    si = sub.add_parser("inspect", help="preflight, touches nothing, issues the token")
+    si.add_argument("plan")
+    si.set_defaults(func=cmd_inspect)
 
-    se = sub.add_parser("esegui", help="prova per default, con --esegui sposta davvero")
-    se.add_argument("piano")
-    se.add_argument("--esegui", action="store_true")
+    se = sub.add_parser("run", help="dry run by default, --execute moves for real")
+    se.add_argument("plan")
+    se.add_argument("--execute", action="store_true")
     se.add_argument("--token", default=None)
-    se.set_defaults(funzione=comando_esegui)
+    se.set_defaults(func=cmd_run)
 
-    ss = sub.add_parser("stato", help="cosa e' stato spostato e dove")
-    ss.set_defaults(funzione=comando_stato)
+    ss = sub.add_parser("status", help="what was moved and where")
+    ss.set_defaults(func=cmd_status)
 
-    sr = sub.add_parser("ritrova", help="dove e' finito un file")
-    sr.add_argument("pezzo")
-    sr.set_defaults(funzione=comando_ritrova)
+    sf = sub.add_parser("find", help="where a file ended up")
+    sf.add_argument("needle")
+    sf.set_defaults(func=cmd_find)
 
-    srip = sub.add_parser("ripristina", help="rimetti una voce al suo posto")
-    srip.add_argument("pezzo")
-    srip.set_defaults(funzione=comando_ripristina)
+    sr = sub.add_parser("restore", help="put an entry back in its place")
+    sr.add_argument("needle")
+    sr.set_defaults(func=cmd_restore)
 
     args = p.parse_args(argv)
-    return args.funzione(args)
+    return args.func(args)
 
 
 if __name__ == "__main__":
