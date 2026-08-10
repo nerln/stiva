@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+piano*.toml
+.DS_Store
