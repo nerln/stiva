@@ -71,6 +71,21 @@ percorso = "Personale/Backup/archivio-2019.zip"
 motivo = "export del 2019, mai riaperto"
 ```
 
+## Le sessioni di Claude Code seguono la cartella
+
+Quando `esegui` sposta una cartella che aveva sessioni di Claude Code archiviate in `~/.claude/projects/`, stiva le riaggancia da solo alla nuova posizione: copia la cartella delle sessioni sotto la nuova slug, riscrive il solo campo `cwd` nelle trascrizioni, aggiorna la chiave in `~/.claude.json` e lascia intatta la cartella vecchia.
+
+Riscrive solo `cwd`. Il contenuto dei messaggi resta com'era anche se cita il vecchio percorso: e' cronologia, non va falsificata.
+
+Si disattiva con `sessioni_claude = false` fra i predefiniti del piano.
+
+Per spostamenti fatti a mano, fuori da stiva:
+
+```
+python3 claude_workspace.py --orfane                      # elenca le cartelle senza casa
+python3 claude_workspace.py /vecchio /nuovo --esegui      # riaggancia
+```
+
 ## Codici di uscita
 
 - 0 tutto bene

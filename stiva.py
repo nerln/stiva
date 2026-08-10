@@ -313,6 +313,30 @@ def scrivi_briciola(originale: Path, destinazione: Path, voce: dict, piano: dict
     return percorso
 
 
+def _segui_sessioni(vecchio: str, nuovo: str) -> str:
+    """Riaggancia le sessioni di Claude Code alla nuova posizione.
+
+    Sta in un modulo a parte perche' e' l'unico pezzo che conosce come Claude
+    Code archivia le cose. Se il modulo non c'e', stiva funziona lo stesso.
+    L'import passa da realpath: stiva di solito viene invocato da un symlink
+    in ~/.local/bin, e senza questo la cartella del modulo non sarebbe nel path.
+    """
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    try:
+        import claude_workspace
+    except ImportError:
+        return ""
+    esito = claude_workspace.migra(vecchio, nuovo, applica=True)
+    if not esito["sessioni"]:
+        return ""
+    pezzi = [f"{esito['sessioni']} sessioni di Claude riagganciate"]
+    if esito["righe_cwd"]:
+        pezzi.append(f"{esito['righe_cwd']} righe cwd riscritte")
+    if esito["config"]:
+        pezzi.append("chiave aggiornata in ~/.claude.json")
+    return ", ".join(pezzi)
+
+
 def annota(record: dict) -> None:
     STATO.mkdir(parents=True, exist_ok=True)
     with open(MANIFESTO, "a", encoding="utf-8") as f:
@@ -430,6 +454,17 @@ def comando_esegui(args) -> int:
             shutil.rmtree(orig) if orig.is_dir() else orig.unlink()
 
         print(f"     verificato ({dettaglio}), rimosso, traccia scritta")
+
+        # Le sessioni di Claude Code sono archiviate per percorso di lavoro:
+        # se la cartella si sposta, restano orfane. Le facciamo seguire.
+        if piano.get("predefiniti", {}).get("sessioni_claude", True) and dest.is_dir():
+            try:
+                esito_sessioni = _segui_sessioni(str(orig), str(dest))
+                if esito_sessioni:
+                    print(f"     {esito_sessioni}")
+            except Exception as e:  # non deve mai far fallire uno spostamento riuscito
+                print(f"     sessioni di Claude non spostate ({e})")
+
         spostati += 1
         liberati += byte
 

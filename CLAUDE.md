@@ -15,6 +15,10 @@ Se un cambiamento rompe uno di questi, il cambiamento è sbagliato, non il colla
    coppie (percorso, motivo). Aggiungere campi al calcolo va bene, toglierne no.
 4. **La prova a vuoto è il comportamento predefinito.** `--esegui` deve restare esplicito.
 5. **`ripristina` non tocca la copia in archivio.**
+6. **In `claude_workspace.py` si riscrive solo il campo `cwd`.** Il contenuto dei
+   messaggi e' cronologia: riscriverlo per farlo combaciare col nuovo percorso
+   sarebbe falsificare cosa e' successo. La cartella di sessioni originale non
+   si cancella mai.
 
 ## Fatti misurati, non dedotti
 

@@ -72,6 +72,34 @@ Il token è l'impronta del piano. Se il piano cambia dopo l'ispezione il token n
 più e l'esecuzione si ferma. Serve a impedire che qualcuno, o un agente, modifichi il
 piano e cancelli nella stessa mossa.
 
+## Le sessioni di Claude Code seguono la cartella
+
+Claude Code archivia la cronologia in `~/.claude/projects/<percorso-slugificato>/`.
+Se sposti la cartella di lavoro, quelle sessioni restano orfane: esistono ancora,
+ma non le apre piu' nessuno, perche' nessuno tornera' mai al vecchio percorso.
+
+`stiva` se ne accorge da solo. Quando sposta una cartella che aveva sessioni,
+le riaggancia alla nuova posizione e lo dice:
+
+```
+   verificato (153 file, 7.59 GB), rimosso, traccia scritta
+   6 sessioni di Claude riagganciate, 4340 righe cwd riscritte
+```
+
+Riscrive **solo** il campo `cwd`, che e' quello che Claude Code usa per riprendere.
+Il contenuto dei messaggi non si tocca, nemmeno quando cita il vecchio percorso:
+quella e' cronologia, e riscriverla sarebbe falsificare cosa e' successo.
+La cartella di sessioni vecchia resta al suo posto come rete.
+
+Si puo' usare anche da solo, per spostamenti fatti a mano:
+
+```bash
+python3 claude_workspace.py --orfane
+python3 claude_workspace.py /vecchio/percorso /nuovo/percorso --esegui
+```
+
+Per spegnerlo, nel piano: `sessioni_claude = false` fra i predefiniti.
+
 ## Invarianti
 
 Questi non si toccano. I collaudi esistono per difenderli.

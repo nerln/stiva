@@ -182,6 +182,21 @@
 <p>Il token lo emette <code>ispeziona</code> ed è l'impronta del piano. Se il piano cambia dopo l'ispezione, il token non vale più e l'esecuzione si ferma.</p>
 <p>Serve a impedire che qualcuno modifichi il piano e cancelli nella stessa mossa. Vale per te alle due di notte, e vale per un agente che lavora al posto tuo: l'unica strada verso la cancellazione passa da un piano che hai letto. C'è un collaudo che simula proprio questo attacco.</p>
 
+<h2>Le sessioni di Claude Code seguono la cartella</h2>
+<p>Claude Code archivia la cronologia in una cartella il cui nome è il percorso di lavoro. Se sposti la cartella, quelle sessioni restano orfane: esistono ancora, ma non le apre più nessuno, perché nessuno tornerà mai al vecchio percorso.</p>
+<p>stiva se ne accorge da solo e le riaggancia:</p>
+<div class="terminale">
+<span class="p">$</span> stiva esegui piano.toml --esegui --token 2319a599aefabc5a<br>
+&nbsp;&nbsp;&nbsp;verificato (153 file, 7.59 GB), rimosso, traccia scritta<br>
+&nbsp;&nbsp;&nbsp;<span class="p">6 sessioni di Claude riagganciate, 4340 righe cwd riscritte</span>
+</div>
+<p>Riscrive <strong>solo</strong> il campo che Claude Code usa per riprendere. Il contenuto dei messaggi non si tocca, nemmeno quando cita il vecchio percorso: quella è cronologia, e riscriverla sarebbe falsificare cosa è successo. La cartella di sessioni vecchia resta al suo posto come rete.</p>
+<p>Funziona anche da sola, per spostamenti fatti a mano:</p>
+<div class="terminale">
+<span class="p">$</span> python3 claude_workspace.py --orfane<br>
+<span class="p">$</span> python3 claude_workspace.py /vecchio/percorso /nuovo/percorso --esegui
+</div>
+
 <h2>Invarianti</h2>
 <p>Questi non si toccano. I collaudi esistono per difenderli.</p>
 <ul class="spoglia">
