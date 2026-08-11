@@ -22,8 +22,17 @@ import os
 import shutil
 import sys
 import time
-import tomllib
 from pathlib import Path
+
+if sys.version_info < (3, 11):
+    sys.exit(
+        f"stiva needs Python 3.11 or later, this is {sys.version.split()[0]} "
+        f"({sys.executable}).\n"
+        "tomllib, used to read the plan, arrived in 3.11. Run it with a newer "
+        "interpreter, for example: python3.11 stiva.py ..."
+    )
+
+import tomllib  # noqa: E402  (imported after the version check, it does not exist before 3.11)
 
 VERSION = "0.2.0"
 
