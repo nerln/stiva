@@ -199,6 +199,15 @@
 <span class="p">$</span> python3 claude_workspace.py /old/path /new/path --execute
 </div>
 
+<h2>Two registries, not one</h2>
+<p>Claude Code keeps its history in two places. The CLI stores it under a folder named after the working path, inside <code>~/.claude/projects/</code>. The desktop app keeps a separate record: one JSON file per session under <code>~/Library/Application Support/Claude/claude-code-sessions/</code>, with a <code>cwd</code> and an <code>originCwd</code> field inside.</p>
+<p>Fixing the first one does not fix the second: those sessions in the app keep pointing at a folder that is gone.</p>
+<div class="terminal">
+<span class="p">$</span> python3 ccd_paths.py --list<br>
+<span class="p">$</span> python3 ccd_paths.py /old/path /new/path --execute --wait
+</div>
+<p><code>--wait</code> holds off until the app is closed before writing. While it is running, it rewrites its own files from memory and takes the correction back out.</p>
+
 <h2>Invariants</h2>
 <p>These do not move. The tests exist to defend them.</p>
 <ul class="plain">

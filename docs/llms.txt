@@ -99,6 +99,19 @@ python3 claude_workspace.py --orphans                              # list the fo
 python3 claude_workspace.py /old/path /new/path --execute          # re-point
 ```
 
+## Two registries, not one
+
+Claude Code keeps its history in two places. The CLI stores it under a folder named after the working path, inside `~/.claude/projects/`. The desktop app keeps a separate record: one JSON file per session under `~/Library/Application Support/Claude/claude-code-sessions/`, with a `cwd` and an `originCwd` field inside.
+
+Fixing the first one does not fix the second: those sessions in the app keep pointing at a folder that is gone.
+
+```
+python3 ccd_paths.py --list                              # what points at a folder that is gone
+python3 ccd_paths.py /old/path /new/path --execute --wait
+```
+
+`--wait` holds off until the app is closed before writing. While it is running, it rewrites its own files from memory and takes the correction back out.
+
 ## Exit codes
 
 - 0 all good
